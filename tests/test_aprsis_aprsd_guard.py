@@ -75,9 +75,11 @@ class TestMutedSink:
     def test_muted_sink_still_beacons(self):
         s, sock = _sink()
         s.disable_messaging()
+        s._last_beacon = -1e9  # monotonic() can be small on a fresh CI runner
         pos = SimpleNamespace(lat=59.33, lon=18.06, alt=None, speed=None, course=None)
         s.send(pos, "JO99")
-        assert any(b":!" in p or b">APRS,TCPIP*:!" in p for p in sock.sent)
+        assert len(sock.sent) == 1
+        assert sock.sent[0].startswith(b"N0CALL-9>APRS,TCPIP*:!")
 
 
 class TestHandMessagingToAprsd:
