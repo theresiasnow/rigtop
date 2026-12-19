@@ -16,6 +16,5 @@ fix. Reproduce locally with the same command before changing code.
 | `Smoke test` | `rigtop --version` fails | `rigtop/__init__.py` version wiring or entry point changed |
 | any | `uv sync` / lock errors | `uv.lock` out of date with `pyproject.toml`: `uv lock`, commit both |
 | `Build wheel` (main only) | build/install check fails | packaging change; reproduce with `uv build` |
-| `Request Copilot review` | API reviewer request failed | Copilot not enabled for the repo; non-blocking, falls back to a comment |
 
-Copilot review comments are advisory: address the valid ones, answer the rest in the thread.
+Review comments are advisory: address the valid ones, answer the rest in the thread.
