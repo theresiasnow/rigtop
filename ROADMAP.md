@@ -1,10 +1,10 @@
 # Radio suite roadmap
 
-Updated 2026-12-19. This is the shared product roadmap for **RigTop, APRSTop and MeshTop**. GitHub issues are the live implementation backlog; the roadmap describes product outcomes and dependencies, not a second issue tracker.
+Updated 2026-12-19. This is the shared product roadmap for **RigTop, APRSd and MeshTop**. GitHub issues are the live implementation backlog; the roadmap describes product outcomes and dependencies, not a second issue tracker.
 
 - [Integration epic](https://github.com/theresiasnow/rigtop/issues/43)
 - [Field use cases](https://github.com/theresiasnow/rigtop/issues/47)
-- [APRSTop roadmap](https://github.com/theresiasnow/aprstop/blob/main/ROADMAP.md)
+- [APRSd roadmap](https://github.com/theresiasnow/aprsd/blob/main/ROADMAP.md)
 - [MeshTop roadmap](https://github.com/theresiasnow/meshtop/blob/main/ROADMAP.md)
 
 ## Product boundaries
@@ -12,11 +12,11 @@ Updated 2026-12-19. This is the shared product roadmap for **RigTop, APRSTop and
 | Product | Owns | Does not own |
 |---|---|---|
 | RigTop | CAT, radio state, VFO, meters, rig profiles, SDR, modem/rig coordination | APRS or mesh messaging state |
-| APRSTop | APRS RF/IS messaging, ACK/retry, local position selection, optional APRS beacons and station observations | Rig drivers, LoRa device management |
+| APRSd | APRS RF/IS messaging, ACK/retry, local position selection, optional APRS beacons and station observations | Rig drivers, LoRa device management |
 | MeshTop | Mesh transports, node state, telemetries, conversations and optional explicit forwarding | APRS implementation or CAT ownership |
 | Optional suite client | Unified operator view over the APIs | Hardware, modem or persistent protocol state |
 
-No separate GPSTop app: IC-705 and phone GPS are providers for APRSTop; RigTop exposes the radio fix without competing CAT sessions. CW-Sense is independent.
+No separate GPSTop app: IC-705 and phone GPS are providers for APRSd; RigTop exposes the radio fix without competing CAT sessions. CW-Sense is independent.
 
 ## Use cases
 
@@ -35,9 +35,9 @@ No separate GPSTop app: IC-705 and phone GPS are providers for APRSTop; RigTop e
 
 | Phase | Deliverable | Tracking |
 |---|---|---|
-| 1 — Standalone MVP | APRS RF/IS messaging, RigTop messaging client and trusted local GPS; independent RigTop and MeshTop operation | [APRS #11](https://github.com/theresiasnow/aprstop/issues/11), [#12](https://github.com/theresiasnow/aprstop/issues/12), [#13](https://github.com/theresiasnow/aprstop/issues/13), [Rig #27](https://github.com/theresiasnow/rigtop/issues/27), [#28](https://github.com/theresiasnow/rigtop/issues/28), [Mesh #22](https://github.com/theresiasnow/meshtop/issues/22) |
-| 2 — Integrate | Versioned local APIs, events, rig/modem coordination, simulated and real-device operator checks | [Rig #44](https://github.com/theresiasnow/rigtop/issues/44), [#45](https://github.com/theresiasnow/rigtop/issues/45), [#47](https://github.com/theresiasnow/rigtop/issues/47), [APRS #15](https://github.com/theresiasnow/aprstop/issues/15), [Mesh #40](https://github.com/theresiasnow/meshtop/issues/40) |
-| 3 — Unified client | Separate RadioTop client (APRSTop stays headless), offline map, contact/address directory, conversations, station history | [APRS #14](https://github.com/theresiasnow/aprstop/issues/14), [#16](https://github.com/theresiasnow/aprstop/issues/16), [Mesh #24](https://github.com/theresiasnow/meshtop/issues/24) |
+| 1 — Standalone MVP | APRS RF/IS messaging, RigTop messaging client and trusted local GPS; independent RigTop and MeshTop operation | [APRS #11](https://github.com/theresiasnow/aprsd/issues/11), [#12](https://github.com/theresiasnow/aprsd/issues/12), [#13](https://github.com/theresiasnow/aprsd/issues/13), [Rig #27](https://github.com/theresiasnow/rigtop/issues/27), [#28](https://github.com/theresiasnow/rigtop/issues/28), [Mesh #22](https://github.com/theresiasnow/meshtop/issues/22) |
+| 2 — Integrate | Versioned local APIs, events, rig/modem coordination, simulated and real-device operator checks | [Rig #44](https://github.com/theresiasnow/rigtop/issues/44), [#45](https://github.com/theresiasnow/rigtop/issues/45), [#47](https://github.com/theresiasnow/rigtop/issues/47), [APRS #15](https://github.com/theresiasnow/aprsd/issues/15), [Mesh #40](https://github.com/theresiasnow/meshtop/issues/40) |
+| 3 — Unified client | Separate RadioTop client (APRSd stays headless), offline map, contact/address directory, conversations, station history | [APRS #14](https://github.com/theresiasnow/aprsd/issues/14), [#16](https://github.com/theresiasnow/aprsd/issues/16), [Mesh #24](https://github.com/theresiasnow/meshtop/issues/24) |
 | 4 — Extend bearers | Verified MeshCore/Reticulum adapters, HF adapter evaluation, explicit opt-in gateway routing | [Mesh #25](https://github.com/theresiasnow/meshtop/issues/25), [#41](https://github.com/theresiasnow/meshtop/issues/41), [Rig #46](https://github.com/theresiasnow/rigtop/issues/46) |
 | 5 — Explore | Durable queues, per-leg delivery, gateway health, replay, coverage visualization and telemetry, as real use cases justify | Prioritize after field MVP |
 
@@ -45,7 +45,7 @@ Independent RigTop product work (can run alongside the suite): [#29](https://git
 
 ## Integration rules
 
-Versioned local HTTP/JSON and SSE, using APRSTop v1 as a starting point. Each app owns its own storage and hardware sessions. Loopback and opt-in network services; authenticated state-changing requests. No mandatory broker, cloud, shared database or Kubernetes. Keep explicit transport selection and truthful per-leg delivery states. Never silently reroute, key a radio, re-transmit private mesh messages onto public radio, or confuse remote positions with the local fix. Check operator authorization and applicable rules before enabling actual cross-network forwarding. An RF gateway is not a guaranteed emergency communication service.
+Versioned local HTTP/JSON and SSE, using APRSd v1 as a starting point. Each app owns its own storage and hardware sessions. Loopback and opt-in network services; authenticated state-changing requests. No mandatory broker, cloud, shared database or Kubernetes. Keep explicit transport selection and truthful per-leg delivery states. Never silently reroute, key a radio, re-transmit private mesh messages onto public radio, or confuse remote positions with the local fix. Check operator authorization and applicable rules before enabling actual cross-network forwarding. An RF gateway is not a guaranteed emergency communication service.
 
 ## Repository strategy
 

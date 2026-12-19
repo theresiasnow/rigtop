@@ -1,4 +1,4 @@
-"""aprstop inbox: client against a loopback fake server, buffer rendering, config."""
+"""aprsd inbox: client against a loopback fake server, buffer rendering, config."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from pydantic import ValidationError
 
-from rigtop.config import AprstopConfig, load_config
+from rigtop.config import AprsdConfig, load_config
 from rigtop.sinks.tui import MessageBuffer
-from rigtop.sources.aprstop import AprstopInbox, fetch_messages
+from rigtop.sources.aprsd import AprsdInbox, fetch_messages
 
 TOKEN = "s3cret"
 
@@ -110,7 +110,7 @@ class TestFetch:
 class TestBuffer:
     def test_formats_state_truthfully(self):
         b = MessageBuffer()
-        b.replace_from_aprstop(
+        b.replace_from_aprsd(
             [
                 _msg("1", "out", "sent", msgno="7"),
                 _msg("2", "out", "acked", msgno="8"),
@@ -130,17 +130,17 @@ class TestBuffer:
 
     def test_bad_timestamp_does_not_crash(self):
         b = MessageBuffer()
-        b.replace_from_aprstop([_msg("1", "in", "received", created="garbage")])
+        b.replace_from_aprsd([_msg("1", "in", "received", created="garbage")])
         assert "--:--:--" in _lines(b)[0]
 
     def test_unread_counts_only_new_inbound_after_first_load(self):
         b = MessageBuffer()
         first = [_msg("1", "in", "received")]
-        b.replace_from_aprstop(first)
+        b.replace_from_aprsd(first)
         assert b.unread == 0  # history on startup is not "unread"
-        b.replace_from_aprstop(first)
+        b.replace_from_aprsd(first)
         assert b.unread == 0
-        b.replace_from_aprstop([*first, _msg("2", "out", "sent"), _msg("3", "in", "received")])
+        b.replace_from_aprsd([*first, _msg("2", "out", "sent"), _msg("3", "in", "received")])
         assert b.unread == 1  # only the new inbound one
         b.render()
         assert b.unread == 0
@@ -148,16 +148,16 @@ class TestBuffer:
     def test_replace_does_not_duplicate(self):
         b = MessageBuffer()
         m = [_msg("1", "in", "received")]
-        b.replace_from_aprstop(m)
-        b.replace_from_aprstop(m)
+        b.replace_from_aprsd(m)
+        b.replace_from_aprsd(m)
         assert len(b._msgs) == 1
 
     def test_status_shown_with_and_without_messages(self):
         b = MessageBuffer()
-        b.set_status("aprstop unreachable")
-        assert "aprstop unreachable" in b.render().plain
-        b.replace_from_aprstop([_msg("1", "in", "received")])
-        assert "aprstop unreachable" not in b.render().plain
+        b.set_status("aprsd unreachable")
+        assert "aprsd unreachable" in b.render().plain
+        b.replace_from_aprsd([_msg("1", "in", "received")])
+        assert "aprsd unreachable" not in b.render().plain
         b.set_status("down")
         out = b.render().plain
         assert "W1AW> hi" in out and "down" in out
@@ -167,13 +167,13 @@ class TestInbox:
     def test_poll_fills_buffer(self, server):
         server.messages = [_msg("1", "in", "received", text="hello")]
         b = MessageBuffer()
-        AprstopInbox(server.url, TOKEN, b).poll_once()
+        AprsdInbox(server.url, TOKEN, b).poll_once()
         assert "hello" in _lines(b)[0]
 
     def test_failed_poll_keeps_old_messages_and_sets_status(self, server):
         server.messages = [_msg("1", "in", "received", text="hello")]
         b = MessageBuffer()
-        inbox = AprstopInbox(server.url, "wrong", b)
+        inbox = AprsdInbox(server.url, "wrong", b)
         inbox._token = TOKEN
         inbox.poll_once()
         inbox._token = "wrong"
@@ -184,13 +184,13 @@ class TestInbox:
     def test_garbage_response_does_not_kill_the_poller(self, server):
         server.body = ["not", "a", "dict"]
         b = MessageBuffer()
-        AprstopInbox(server.url, TOKEN, b).poll_once()  # must not raise
+        AprsdInbox(server.url, TOKEN, b).poll_once()  # must not raise
         assert b._status
 
     def test_start_polls_in_background_and_stops(self, server):
         server.messages = [_msg("1", "in", "received", text="bg")]
         b = MessageBuffer()
-        inbox = AprstopInbox(server.url, TOKEN, b, interval=0.05)
+        inbox = AprsdInbox(server.url, TOKEN, b, interval=0.05)
         inbox.start()
         try:
             for _ in range(100):
@@ -208,23 +208,29 @@ class TestInbox:
 class TestConfig:
     def test_enabled_requires_token(self):
         with pytest.raises(ValidationError, match="token"):
-            AprstopConfig(enabled=True)
+            AprsdConfig(enabled=True)
 
     def test_url_scheme_is_allowlisted(self):
         with pytest.raises(ValidationError, match="url"):
-            AprstopConfig(url="file:///etc/passwd")
+            AprsdConfig(url="file:///etc/passwd")
 
     def test_defaults_are_off(self):
-        assert AprstopConfig().enabled is False
+        assert AprsdConfig().enabled is False
 
     def test_loaded_from_toml(self, tmp_path):
         f = tmp_path / "rigtop.toml"
-        f.write_text('[aprstop]\nenabled = true\ntoken = "abc"\npoll_interval = 5\n')
+        f.write_text('[aprsd]\nenabled = true\ntoken = "abc"\npoll_interval = 5\n')
         cfg = load_config(f)
-        assert cfg.aprstop is not None
-        assert (cfg.aprstop.token, cfg.aprstop.poll_interval) == ("abc", 5)
+        assert cfg.aprsd is not None
+        assert (cfg.aprsd.token, cfg.aprsd.poll_interval) == ("abc", 5)
 
     def test_absent_section_is_none(self, tmp_path):
         f = tmp_path / "rigtop.toml"
         f.write_text("")
-        assert load_config(f).aprstop is None
+        assert load_config(f).aprsd is None
+
+    def test_old_aprstop_section_is_an_error_not_ignored(self, tmp_path):
+        f = tmp_path / "rigtop.toml"
+        f.write_text('[aprstop]\nenabled = true\ntoken = "abc"\n')
+        with pytest.raises(ValueError, match=r"renamed to \[aprsd\]"):
+            load_config(f)

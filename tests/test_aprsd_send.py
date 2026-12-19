@@ -1,4 +1,4 @@
-"""Sending through aprstop: POST /v1/messages against a loopback fake, and :msg routing."""
+"""Sending through aprsd: POST /v1/messages against a loopback fake, and :msg routing."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from rigtop.sinks.tui import RigtopApp
-from rigtop.sources.aprstop import SendResult, send_message
+from rigtop.sources.aprsd import SendResult, send_message
 
 TOKEN = "s3cret"
 
@@ -153,7 +153,7 @@ class TestCmdMsgRouting:
             done.set()
 
         app = SimpleNamespace(
-            _aprstop_send=send,
+            _aprsd_send=send,
             _sinks=list(sinks),
             _aprs_active=False,  # `:aprs on` was never run
             _msg_buffer=None,
@@ -162,7 +162,7 @@ class TestCmdMsgRouting:
         )
         return app, notes, done
 
-    def test_routes_through_aprstop_without_aprs_on(self):
+    def test_routes_through_aprsd_without_aprs_on(self):
         calls = []
 
         def send(dest, text):
@@ -185,7 +185,7 @@ class TestCmdMsgRouting:
         app, _, done = self._app(send)
         RigtopApp._cmd_msg(app, ["W1AW", "x"])
         assert done.wait(5)
-        assert seen[0] is not threading.current_thread()  # a slow aprstop can't freeze the UI
+        assert seen[0] is not threading.current_thread()  # a slow aprsd can't freeze the UI
 
     def test_failure_is_shown_as_error(self):
         app, notes, done = self._app(lambda d, t: SendResult(False, "Not sent: rate limited"))
@@ -200,14 +200,14 @@ class TestCmdMsgRouting:
         assert "[bold red]" not in notes[0][0].replace("\\[", "")  # escaped, not interpreted
         assert notes[0][0].startswith("Not sent: \\[bold red]")
 
-    def test_usage_shown_even_with_aprstop(self):
+    def test_usage_shown_even_with_aprsd(self):
         called = []
         app, notes, _ = self._app(lambda d, t: called.append(1))
         RigtopApp._cmd_msg(app, ["W1AW"])
         assert called == []
         assert notes[0][1]["severity"] == "warning"
 
-    def test_without_aprstop_the_old_path_still_needs_aprs_on(self):
+    def test_without_aprsd_the_old_path_still_needs_aprs_on(self):
         app, notes, _ = self._app(None)
         RigtopApp._cmd_msg(app, ["W1AW", "hi"])
         assert "APRS not active" in notes[0][0]
