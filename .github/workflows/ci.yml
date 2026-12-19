@@ -60,6 +60,9 @@ jobs:
       - name: Ruff — format check
         run: uv run ruff format --check rigtop/
 
+      - name: claim_issue.sh self-test
+        run: bash scripts/claim_issue.sh --self-test
+
   smoke:
     name: Smoke test (Python ${{ matrix.python }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
