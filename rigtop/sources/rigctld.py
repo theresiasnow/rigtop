@@ -6,6 +6,8 @@ import os
 import socket
 import threading
 import time
+from collections.abc import Callable
+from typing import Any
 
 import psutil
 from loguru import logger
@@ -31,6 +33,24 @@ TX_METERS = ["ALC", "SWR", "RFPOWER_METER", "COMP_METER", "ID_METER", "VD_METER"
 #: Meter levels available during RX
 RX_METERS = ["STRENGTH"]
 
+#: Upper bound for one rigctld reply; anything longer means a desynced/garbage stream.
+MAX_REPLY_BYTES = 64 * 1024
+#: Only this many trailing bytes are inspected to decide whether a reply is complete.
+_REPLY_TAIL_BYTES = 256
+
+
+def optional_read(fn: Callable[..., Any], *args: Any, default: Any = None) -> Any:
+    """Call ``fn(*args)``; return *default* if the rig does not answer in time.
+
+    Only ``TimeoutError`` is swallowed.  ``ConnectionError`` and other ``OSError``
+    subclasses propagate so a dead link still aborts the poll cycle.
+    """
+    try:
+        return fn(*args)
+    except TimeoutError:
+        logger.debug("rigctld optional read {} timed out", getattr(fn, "__name__", fn))
+        return default
+
 
 @register_source("rigctld")
 class RigctldSource(GpsSource):
@@ -47,6 +67,9 @@ class RigctldSource(GpsSource):
         # True once connect() succeeded and until close(); a dropped (desynced)
         # socket is transparently re-opened by the next command.
         self._want_connected = False
+        # Hamlib's rigctld sends no reply at all to get_position on rigs without
+        # position support; after the first timeout we stop asking.
+        self._position_supported = True
 
     def _open(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -73,6 +96,7 @@ class RigctldSource(GpsSource):
             self._drop()
             self._open()
             self._want_connected = True
+            self._position_supported = True
         logger.info("Connected to rigctld")
 
     def close(self) -> None:
@@ -82,11 +106,13 @@ class RigctldSource(GpsSource):
 
     def reconnect(self) -> None:
         """Close and re-establish the TCP connection to rigctld."""
-        logger.info("Reconnecting to rigctld at {}:{}…", self.host, self.port)
         with self._lock:
+            if not self._want_connected:
+                raise ConnectionError("rigctld connection was closed")
+            logger.info("Reconnecting to rigctld at {}:{}…", self.host, self.port)
             self._drop()
             self._open()
-            self._want_connected = True
+            self._position_supported = True
         logger.info("Reconnected")
 
     @staticmethod
@@ -100,7 +126,8 @@ class RigctldSource(GpsSource):
             return False
         if not extended:
             return True
-        last = buf.rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
+        tail = buf[-_REPLY_TAIL_BYTES:].rstrip(b"\r\n")
+        last = tail.rsplit(b"\n", 1)[-1]
         return last.startswith(b"RPRT ")
 
     def _send_command(self, cmd: str, *, extended: bool = True) -> str:
@@ -152,6 +179,10 @@ class RigctldSource(GpsSource):
                     logger.warning("rigctld closed the connection mid-reply")
                     raise ConnectionError("rigctld closed the connection")
                 buf += chunk
+                if len(buf) > MAX_REPLY_BYTES:
+                    self._drop()
+                    logger.warning("rigctld reply to {!r} exceeded {} bytes", cmd, MAX_REPLY_BYTES)
+                    raise ConnectionError("rigctld reply too large")
             decoded = buf.decode(errors="replace").strip()
             logger.debug("RX: {}", decoded)
             return decoded
@@ -177,7 +208,14 @@ class RigctldSource(GpsSource):
             return False
 
     def get_position(self) -> Position | None:
-        resp = self._send_command("+\\get_position")
+        if not self._position_supported:
+            return None
+        try:
+            resp = self._send_command("+\\get_position")
+        except TimeoutError:
+            self._position_supported = False
+            logger.info("rigctld does not answer get_position; not asking again")
+            return None
         lines = resp.splitlines()
         lat = None
         lon = None
@@ -302,7 +340,7 @@ class RigctldSource(GpsSource):
             levels = TX_METERS + RX_METERS
         result: dict[str, float] = {}
         for lvl in levels:
-            val = self.get_level(lvl)
+            val = optional_read(self.get_level, lvl)
             if val is not None:
                 result[lvl] = val
         return result
