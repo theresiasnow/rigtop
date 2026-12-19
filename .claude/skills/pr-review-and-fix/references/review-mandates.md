@@ -23,7 +23,8 @@ No repo-defined reviewer types: use `general-purpose` for all five slots. (`rigt
 
 Logic errors, wrong or missing handling of `None`/empty/error returns, off-by-one and unit
 errors (Hz vs MHz vs kHz, dB vs 0–1 levels, degrees vs NMEA ddmm.mmmm), exception handling that
-swallows or mis-catches (use tuple form unless `ruff format` has normalised it), resource
+swallows or mis-catches (on 3.14 an unparenthesised `except A, B:` without `as` is valid and is
+what `ruff` writes; with `as` it needs parentheses; see `stack-conventions.md`), resource
 leaks (sockets, serial ports, subprocesses, threads not joined), time handling (use
 `time.monotonic()` for durations, never wall-clock), and state that goes stale after a
 reconnect. Also: does the code do what the PR body says it does?
@@ -34,8 +35,9 @@ The sources/sinks split (`rigtop/sources/*`, `rigtop/sinks/*`), and the conventi
 `CLAUDE.md`: every `connections()` dict has `label`, `kind`, `status` and optionally `address`
 and `clients`, with `address` a separate field and never embedded in `label`; zone lookups only
 through `rigtop.zones.lookup(lat, lon)`; config loaded once in `cli.main()` and passed down,
-never re-read at runtime; `TxWatchdog`, `resolve_position`, `collect_meters` imported from
-`rigtop.app`, not re-implemented. Flag a second implementation of something that already
+never re-read at runtime; `TxWatchdog` imported from `rigtop.watchdog` (sinks must not import
+`rigtop.app`; `app.py` only re-exports it), `resolve_position` and `collect_meters` imported from
+`rigtop.app`, none re-implemented. Flag a second implementation of something that already
 exists, logic added to `tui.py` (≈2,500 lines) that belongs in a source or helper, and new
 coupling between sinks. Circular imports (`rigtop.app` ↔ `rigtop.sinks`) are a known hazard.
 
@@ -57,6 +59,9 @@ conditions. Tests must not open real sockets to external hosts, touch real seria
 need a radio: fake servers on `127.0.0.1` port 0 are the pattern (see `tests/test_rigctld.py`).
 Tests run on Linux and Windows in CI: no hardcoded path separators, no CRLF assumptions, no
 POSIX-only calls. New behaviour needs a test; a bug fix needs one that fails without the fix.
+A new test for a high-risk invariant must be shown failing against a deliberate break of the
+behaviour it names (hand-injected fault, restored afterwards), and a fake peer must model the
+real peer's observable behaviour (silence, caching, partial replies), not a convenient one.
 Apply the shared `references/test-quality.md` contract.
 
 ## Agent 5 — domain risk: RF safety and rig protocol (`lens: domain`)
