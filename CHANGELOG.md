@@ -1,3 +1,9 @@
+## v0.10.1 (2026-12-19)
+
+### Fix
+
+- serialize rigctld requests and verify PTT release (#31)
+
 ## v0.10.0 (2026-03-26)
 
 ### Feat
