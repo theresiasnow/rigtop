@@ -22,3 +22,25 @@ Notes:
   tests for that.
 - mypy is not enforced; do not add it to the gate.
 - A gate that did not run (tool missing, no network) is `blocked`, not clean.
+
+## Test quality (shared `references/test-quality.md`)
+
+The shared contract asks each repo to name these three things.
+
+- **Fault-probe method.** No mutation tool is configured and none is required. For a
+  high-risk invariant (PTT/transmit safety, rigctld framing and serialization, the TX
+  watchdog) inject one representative fault by hand and watch the named test go RED, then
+  restore and watch it go GREEN. Typical probes here: replace the `RigctldSource` lock with
+  a no-op, read PTT back before the verify delay, or stop reading at the first newline.
+  Do the injection in a throwaway process or a scratch copy, never by leaving the source
+  edited. Report the probe and its RED/GREEN result; trivial changes need none.
+- **PR gate that enforces test quality.** None. CI (`ci.yml`) runs lint, format, smoke and
+  `pytest`; there is no coverage or mutation gate, so falsifiability rests on the review.
+- **Testing authority.** `CLAUDE.md` (conventions) and `tests/` (existing patterns: fake
+  servers on `127.0.0.1` port 0, injectable clocks and sleeps, a `FakeRig` that models
+  Hamlib's 1 s PTT cache). There is no separate testing document.
+
+Evidence tiers stay apart: unit and simulator tests (fake rigctld, `FakeRig`) support no claim
+about real hardware. A real-protocol check is available without a radio: run Hamlib's dummy
+rig (`rigctld -m 1 -t <port> -T 127.0.0.1`) and drive `RigctldSource` against it. Report that
+as its own tier, and report anything involving a real radio as `not run` unless it was.
