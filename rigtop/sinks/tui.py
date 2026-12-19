@@ -91,6 +91,16 @@ def _aprsd_row(m: dict) -> tuple[str, str, str]:
     return "rx", peer, f"{ts}  {peer}> {text}"
 
 
+def _age(seconds: float) -> str:
+    """Compact age for a status line: 5s, 3m, 2h."""
+    s = max(int(seconds), 0)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    return f"{s // 3600}h"
+
+
 class MessageBuffer:
     """Ring buffer of APRS messages (sent and received)."""
 
@@ -99,6 +109,7 @@ class MessageBuffer:
         self._lock = threading.Lock()  # pushed from sink threads, rendered on the UI thread
         self.unread: int = 0
         self._status = ""  # shown under the messages, e.g. a poll error
+        self._status_last_ok: float | None = None  # monotonic time of the data shown, if stale
         self._seen_ids: set[str] | None = None  # aprsd ids seen; None until first load
 
     def push_rx(self, sender: str, text: str, msgno: str = "") -> None:
@@ -129,15 +140,18 @@ class MessageBuffer:
     def mark_failed(self, msgno: str, reason: str) -> None:
         self._mark_tx(msgno, f" ✗ {reason}")
 
-    def set_status(self, status: str) -> None:
+    def set_status(self, status: str, last_ok: float | None = None) -> None:
+        """Show *status* under the messages; *last_ok* (monotonic) marks them stale with an age."""
         with self._lock:
             self._status = status
+            self._status_last_ok = last_ok
 
     def replace_from_aprsd(self, messages: list[dict]) -> None:
         """Replace the contents with aprsd message objects (oldest first)."""
         rows = [(m, *_aprsd_row(m)) for m in messages]
         with self._lock:
             self._status = ""
+            self._status_last_ok = None
             ids = {str(m.get("id", "")) for m, *_ in rows}
             if self._seen_ids is not None:
                 self.unread += sum(
@@ -153,6 +167,9 @@ class MessageBuffer:
         with self._lock:
             tail = list(self._msgs)[-max_lines:]
             status = self._status
+            last_ok = self._status_last_ok
+        if status and tail and last_ok is not None:
+            status = f"{status} (stale: data is {_age(_time.monotonic() - last_ok)} old)"
         txt = Text()
         if not tail:
             txt.append(f" {status or '(no messages)'}", style="red" if status else "dim")
