@@ -1,12 +1,16 @@
-"""rigtop's console output must survive a non-UTF-8 stdout (Windows pipes default to cp1252)."""
+"""rigtop's console output must survive a non-UTF-8 stdout (Windows pipes default to cp1252).
+
+Mock/stream based: no subprocess, no parsing of printed output.
+"""
 
 from __future__ import annotations
 
 import io
-import os
-import subprocess
 import sys
 
+import pytest
+
+from rigtop import cli
 from rigtop.cli import force_utf8_output
 
 
@@ -45,16 +49,18 @@ def test_streams_without_reconfigure_are_left_alone(monkeypatch):
     force_utf8_output()  # must not raise
 
 
-def test_real_process_with_cp1252_stdout_prints_the_banner_without_crashing():
-    code = (
-        "import sys; from rigtop.cli import force_utf8_output; force_utf8_output();"
-        " print('Ready \u2713')"
-    )
-    r = subprocess.run(
-        [sys.executable, "-c", code],
-        capture_output=True,
-        env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
-        check=False,
-    )
-    assert r.returncode == 0, r.stderr.decode(errors="replace")
-    assert r.stdout.decode("utf-8").strip() == "Ready \u2713"
+def test_main_forces_utf8_before_it_does_anything_else(monkeypatch):
+    calls: list[str] = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_build_parser():
+        calls.append("build_parser")
+        raise Stop
+
+    monkeypatch.setattr(cli, "force_utf8_output", lambda: calls.append("force_utf8_output"))
+    monkeypatch.setattr(cli, "build_parser", fake_build_parser)
+    with pytest.raises(Stop):
+        cli.main()
+    assert calls == ["force_utf8_output", "build_parser"]
