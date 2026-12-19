@@ -466,15 +466,15 @@ def main() -> None:
     if cfg.direwolf is not None:
         dw_client = DirewolfClient(host=cfg.direwolf.host, port=cfg.direwolf.port)
     aprs_buf, msg_buf = _wire_buffers(sinks, dw_client, beacon_disabled)
-    aprstop_send = None
-    if cfg.aprstop is not None and cfg.aprstop.enabled:
-        # aprstop's inbox replaces the Messages panel contents and `:msg` sends
-        # through aprstop instead of rigtop's own APRS-IS sink.
-        from rigtop.sources.aprstop import AprstopInbox, send_message
+    aprsd_send = None
+    if cfg.aprsd is not None and cfg.aprsd.enabled:
+        # aprsd's inbox replaces the Messages panel contents and `:msg` sends
+        # through aprsd instead of rigtop's own APRS-IS sink.
+        from rigtop.sources.aprsd import AprsdInbox, send_message
 
-        aprstop_send = functools.partial(send_message, cfg.aprstop.url, cfg.aprstop.token)
+        aprsd_send = functools.partial(send_message, cfg.aprsd.url, cfg.aprsd.token)
         msg_buf = MessageBuffer()
-        AprstopInbox(cfg.aprstop.url, cfg.aprstop.token, msg_buf, cfg.aprstop.poll_interval).start()
+        AprsdInbox(cfg.aprsd.url, cfg.aprsd.token, msg_buf, cfg.aprsd.poll_interval).start()
 
     # [3/8] rigctld
     launcher, rigctld_buffer = _start_rigctld(cfg)
@@ -548,7 +548,7 @@ def main() -> None:
                 static_pos=static_pos,
                 watchdog=cfg.watchdog,
                 beacon_disabled=beacon_disabled,
-                aprstop_send=aprstop_send,
+                aprsd_send=aprsd_send,
             )
             app.run(mouse=cfg.mouse)
         else:

@@ -1,4 +1,4 @@
-"""Read-only client for the aprstop local API: polls the message list into a MessageBuffer."""
+"""Read-only client for the aprsd local API: polls the message list into a MessageBuffer."""
 
 from __future__ import annotations
 
@@ -27,13 +27,13 @@ def fetch_messages(url: str, token: str, timeout: float = 5.0) -> list[dict]:
             body = json.load(resp)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise PermissionError("aprstop rejected the token (check [aprstop] token)") from e
-        raise OSError(f"aprstop HTTP {e.code}") from e
+            raise PermissionError("aprsd rejected the token (check [aprsd] token)") from e
+        raise OSError(f"aprsd HTTP {e.code}") from e
     except urllib.error.URLError as e:
-        raise OSError(f"aprstop unreachable: {e.reason}") from e
+        raise OSError(f"aprsd unreachable: {e.reason}") from e
     msgs = body.get("messages") if isinstance(body, dict) else None
     if not isinstance(msgs, list):
-        raise TypeError("unexpected aprstop response")
+        raise TypeError("unexpected aprsd response")
     return [m for m in reversed(msgs) if isinstance(m, dict)]  # API is newest first
 
 
@@ -44,7 +44,7 @@ class SendResult:
 
 
 def _error_text(e: urllib.error.HTTPError) -> str:
-    """Turn an aprstop error response into one honest line."""
+    """Turn an aprsd error response into one honest line."""
     code, msg = "", ""
     try:
         err = json.load(e).get("error", {})
@@ -53,7 +53,7 @@ def _error_text(e: urllib.error.HTTPError) -> str:
         pass
     detail = (f"{code}: {msg}" if code and msg else code or msg or f"HTTP {e.code}")[:200]
     if e.code in (401, 403):
-        return "Not sent: aprstop rejected the token (check [aprstop] token)"
+        return "Not sent: aprsd rejected the token (check [aprsd] token)"
     if e.code == 429:
         retry = e.headers.get("Retry-After")
         return f"Not sent: rate limited{f', retry in {retry}s' if retry else ''}"
@@ -88,16 +88,16 @@ def send_message(url: str, token: str, dest: str, text: str, timeout: float = 10
     except urllib.error.HTTPError as e:
         return SendResult(False, _error_text(e))
     except urllib.error.URLError as e:
-        return SendResult(False, f"Not sent: aprstop unreachable ({e.reason})")
+        return SendResult(False, f"Not sent: aprsd unreachable ({e.reason})")
     except TimeoutError:
-        return SendResult(False, "aprstop did not answer in time: the message may have been sent")
+        return SendResult(False, "aprsd did not answer in time: the message may have been sent")
     except OSError as e:
-        return SendResult(False, f"aprstop connection lost: the message may have been sent ({e})")
+        return SendResult(False, f"aprsd connection lost: the message may have been sent ({e})")
     return SendResult(True, f"→ {dest}: {text}")
 
 
-class AprstopInbox:
-    """Background poller that keeps *buffer* in step with aprstop's message list."""
+class AprsdInbox:
+    """Background poller that keeps *buffer* in step with aprsd's message list."""
 
     def __init__(self, url: str, token: str, buffer: MessageBuffer, interval: float = 3.0) -> None:
         self._url = url
@@ -111,13 +111,13 @@ class AprstopInbox:
         try:
             msgs = fetch_messages(self._url, self._token)
         except (OSError, ValueError, TypeError) as e:  # PermissionError is an OSError
-            logger.debug("aprstop poll failed: {}", e)
+            logger.debug("aprsd poll failed: {}", e)
             self._buffer.set_status(str(e))
             return
-        self._buffer.replace_from_aprstop(msgs)
+        self._buffer.replace_from_aprsd(msgs)
 
     def start(self) -> None:
-        self._thread = threading.Thread(target=self._run, name="aprstop-inbox", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="aprsd-inbox", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:

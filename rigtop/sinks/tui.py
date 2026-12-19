@@ -72,12 +72,12 @@ class AprsBuffer:
         return txt
 
 
-_APRSTOP_MARK = {"acked": " ✓", "rejected": " ✗ rejected", "expired": " ✗ no ack",
+_APRSD_MARK = {"acked": " ✓", "rejected": " ✗ rejected", "expired": " ✗ no ack",
                  "failed": " ✗ failed"}  # fmt: skip
 
 
-def _aprstop_row(m: dict) -> tuple[str, str, str]:
-    """(direction "tx"/"rx", peer, display line) for one aprstop message object."""
+def _aprsd_row(m: dict) -> tuple[str, str, str]:
+    """(direction "tx"/"rx", peer, display line) for one aprsd message object."""
     try:
         when = datetime.datetime.fromisoformat(str(m.get("created", ""))).astimezone()
         ts = when.strftime("%H:%M:%S")
@@ -87,7 +87,7 @@ def _aprstop_row(m: dict) -> tuple[str, str, str]:
     text = str(m.get("text", ""))
     if m.get("direction") == "out":
         tag = f"{{{m['msgno']}}}" if m.get("msgno") else ""
-        return "tx", peer, f"{ts}  >{peer}: {text}{tag}{_APRSTOP_MARK.get(m.get('state'), '')}"
+        return "tx", peer, f"{ts}  >{peer}: {text}{tag}{_APRSD_MARK.get(m.get('state'), '')}"
     return "rx", peer, f"{ts}  {peer}> {text}"
 
 
@@ -99,7 +99,7 @@ class MessageBuffer:
         self._lock = threading.Lock()  # pushed from sink threads, rendered on the UI thread
         self.unread: int = 0
         self._status = ""  # shown under the messages, e.g. a poll error
-        self._seen_ids: set[str] | None = None  # aprstop ids seen; None until first load
+        self._seen_ids: set[str] | None = None  # aprsd ids seen; None until first load
 
     def push_rx(self, sender: str, text: str, msgno: str = "") -> None:
         ts = datetime.datetime.now().strftime("%H:%M:%S")
@@ -133,9 +133,9 @@ class MessageBuffer:
         with self._lock:
             self._status = status
 
-    def replace_from_aprstop(self, messages: list[dict]) -> None:
-        """Replace the contents with aprstop message objects (oldest first)."""
-        rows = [(m, *_aprstop_row(m)) for m in messages]
+    def replace_from_aprsd(self, messages: list[dict]) -> None:
+        """Replace the contents with aprsd message objects (oldest first)."""
+        rows = [(m, *_aprsd_row(m)) for m in messages]
         with self._lock:
             self._status = ""
             ids = {str(m.get("id", "")) for m, *_ in rows}
@@ -1387,11 +1387,11 @@ class RigtopApp(App[None]):
         static_pos: Position | None = None,
         watchdog=None,
         beacon_disabled: bool = False,
-        aprstop_send=None,
+        aprsd_send=None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
-        self._aprstop_send = aprstop_send  # (dest, text) -> SendResult, or None
+        self._aprsd_send = aprsd_send  # (dest, text) -> SendResult, or None
         self._rig = rig
         self._sinks = sinks
         self._dw_launcher = dw_launcher
@@ -2325,13 +2325,13 @@ class RigtopApp(App[None]):
         if len(args) < 2:
             self.notify("Usage: msg <CALL> <text>", severity="warning")
             return
-        if self._aprstop_send is not None:
-            # aprstop owns the radio route; it reports the real outcome (and shows the
+        if self._aprsd_send is not None:
+            # aprsd owns the radio route; it reports the real outcome (and shows the
             # message in the panel on the next poll).
             dest, text = args[0].upper(), " ".join(args[1:])
-            send = self._aprstop_send
+            send = self._aprsd_send
 
-            def _send_via_aprstop() -> None:
+            def _send_via_aprsd() -> None:
                 result = send(dest, text)
                 self.call_from_thread(
                     self.notify,
@@ -2339,7 +2339,7 @@ class RigtopApp(App[None]):
                     severity="information" if result.ok else "error",
                 )
 
-            threading.Thread(target=_send_via_aprstop, daemon=True).start()
+            threading.Thread(target=_send_via_aprsd, daemon=True).start()
             return
         if not self._aprs_active:
             self.notify("APRS not active — use :aprs on first", severity="warning")

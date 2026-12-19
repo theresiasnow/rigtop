@@ -175,20 +175,20 @@ class AprsConfig(BaseModel):
     qsy_mode: str = ""  # rig mode (e.g. FM, USB)
 
 
-class AprstopConfig(BaseModel):
-    """Read-only inbox from a local aprstop instance (shown in the Messages panel)."""
+class AprsdConfig(BaseModel):
+    """Read-only inbox from a local aprsd instance (shown in the Messages panel)."""
 
     enabled: bool = False
     url: str = "http://127.0.0.1:8745"
-    token: str = ""  # aprstop bearer token
+    token: str = ""  # aprsd bearer token
     poll_interval: float = Field(default=3.0, ge=1)
 
     @model_validator(mode="after")
-    def _check(self) -> AprstopConfig:
+    def _check(self) -> AprsdConfig:
         if self.enabled and not self.token:
-            raise ValueError("aprstop: token required when enabled")
+            raise ValueError("aprsd: token required when enabled")
         if not self.url.startswith(("http://", "https://")):
-            raise ValueError("aprstop: url must start with http:// or https://")
+            raise ValueError("aprsd: url must start with http:// or https://")
         return self
 
 
@@ -241,7 +241,7 @@ class Config(BaseModel):
     gps_static: GpsStaticConfig | None = None
     aprs: AprsConfig | None = None
     bbs: BbsConfig | None = None
-    aprstop: AprstopConfig | None = None
+    aprsd: AprsdConfig | None = None
     direwolf: DirewolfConfig | None = None
     watchdog: WatchdogConfig | None = None
     sinks: list[SinkConfig] = Field(default_factory=lambda: [SinkConfig(type="tui")])
@@ -305,6 +305,10 @@ def load_config(path: Path | None) -> Config:
     with path.open("rb") as f:
         data = tomllib.load(f)
 
+    if "aprstop" in data:
+        # Renamed in 0.13; ignoring it would silently send :msg through the legacy sink.
+        raise ValueError("config: the [aprstop] section was renamed to [aprsd]; please rename it")
+
     general = data.get("general", {})
     rigs = _parse_rigs(data)
     rigctld_raw = data.get("rigctld")
@@ -312,7 +316,7 @@ def load_config(path: Path | None) -> Config:
     gps_static_raw = data.get("gps_static")
     aprs_raw = data.get("aprs")
     bbs_raw = data.get("bbs")
-    aprstop_raw = data.get("aprstop")
+    aprsd_raw = data.get("aprsd")
     direwolf_raw = data.get("direwolf")
     watchdog_raw = data.get("watchdog")
     sinks = _parse_sinks(data)
@@ -329,7 +333,7 @@ def load_config(path: Path | None) -> Config:
         gps_static=GpsStaticConfig(**gps_static_raw) if gps_static_raw else None,
         aprs=AprsConfig(**aprs_raw) if aprs_raw else None,
         bbs=BbsConfig(**bbs_raw) if bbs_raw else None,
-        aprstop=AprstopConfig(**aprstop_raw) if aprstop_raw else None,
+        aprsd=AprsdConfig(**aprsd_raw) if aprsd_raw else None,
         direwolf=DirewolfConfig(**direwolf_raw) if direwolf_raw else None,
         watchdog=WatchdogConfig(**watchdog_raw) if watchdog_raw else None,
         sinks=sinks,
