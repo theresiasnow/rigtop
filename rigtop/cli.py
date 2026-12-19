@@ -465,6 +465,13 @@ def main() -> None:
     if cfg.direwolf is not None:
         dw_client = DirewolfClient(host=cfg.direwolf.host, port=cfg.direwolf.port)
     aprs_buf, msg_buf = _wire_buffers(sinks, dw_client, beacon_disabled)
+    if cfg.aprstop is not None and cfg.aprstop.enabled:
+        # Read-only aprstop inbox replaces the Messages panel contents; `:msg` still
+        # sends through rigtop's own APRS-IS sink until sending moves to aprstop.
+        from rigtop.sources.aprstop import AprstopInbox
+
+        msg_buf = MessageBuffer()
+        AprstopInbox(cfg.aprstop.url, cfg.aprstop.token, msg_buf, cfg.aprstop.poll_interval).start()
 
     # [3/8] rigctld
     launcher, rigctld_buffer = _start_rigctld(cfg)
