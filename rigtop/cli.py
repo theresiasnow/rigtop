@@ -10,7 +10,6 @@ Sinks: console, tui, wsjtx
 from __future__ import annotations
 
 import argparse
-import functools
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +26,7 @@ from rigtop.rigctld_launcher import RigctldLauncher
 from rigtop.sinks import PositionSink, create_sink
 from rigtop.sinks.tui import AprsBuffer, DirewolfBuffer, MessageBuffer
 from rigtop.sources import Position
+from rigtop.sources.aprsd import AprsdInbox
 from rigtop.sources.direwolf import DirewolfClient
 from rigtop.sources.gps2ip import Gps2ipSource
 from rigtop.sources.rigctld import RigctldSource
@@ -47,6 +47,7 @@ class AppResources:
     dw_client: DirewolfClient | None = None
     gps_fallback: Gps2ipSource | None = None
     static_pos: Position | None = None
+    aprsd_inbox: AprsdInbox | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +432,9 @@ def _shutdown(res: AppResources) -> None:
     _console.print(Rule("[dim]Shutting down[/dim]", style="dim"))
     _console.print(f"  [dim]Closing rig connection ({res.rig})[/dim]")
     res.rig.close()
+    if res.aprsd_inbox:
+        _console.print("  [dim]Stopping aprsd client[/dim]")
+        res.aprsd_inbox.stop(wait=1.0)
     if res.dw_client:
         _console.print(f"  [dim]Stopping Direwolf KISS client ({res.dw_client})[/dim]")
         res.dw_client.close()
@@ -503,15 +507,15 @@ def main() -> None:
         dw_client = DirewolfClient(host=cfg.direwolf.host, port=cfg.direwolf.port)
     aprs_buf, msg_buf = _wire_buffers(sinks, dw_client, beacon_disabled)
     aprsd_send = None
+    aprsd_inbox = None
     if cfg.aprsd is not None and cfg.aprsd.enabled:
         # aprsd's inbox replaces the Messages panel contents and `:msg` sends
         # through aprsd instead of rigtop's own APRS-IS sink.
-        from rigtop.sources.aprsd import AprsdInbox, send_message
-
-        aprsd_send = functools.partial(send_message, cfg.aprsd.url, cfg.aprsd.token)
         _hand_messaging_to_aprsd(sinks)
         msg_buf = MessageBuffer()
-        AprsdInbox(cfg.aprsd.url, cfg.aprsd.token, msg_buf, cfg.aprsd.poll_interval).start()
+        aprsd_inbox = AprsdInbox(cfg.aprsd.url, cfg.aprsd.token, msg_buf, cfg.aprsd.poll_interval)
+        aprsd_send = aprsd_inbox.send
+        aprsd_inbox.start()
 
     # [3/8] rigctld
     launcher, rigctld_buffer = _start_rigctld(cfg)
@@ -558,6 +562,7 @@ def main() -> None:
         dw_client=dw_client,
         gps_fallback=gps_fallback,
         static_pos=static_pos,
+        aprsd_inbox=aprsd_inbox,
     )
 
     _console.print(Rule("[bold green]Ready ✓[/bold green]", style="green dim"))
