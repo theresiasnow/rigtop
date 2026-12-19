@@ -33,6 +33,8 @@ flowchart TD
 | MeshTop | Mesh runtime, devices, identities, nodes, telemetry, conversations, opted-in cross-network adapter | duplicated APRS implementation or CAT session |
 | Optional suite client | Presentation, contacts/address book, explicit route selection, combined maps | independent modem, protocol state or hardware ownership |
 
+APRSTop is strictly a headless HTTP/SSE service: the aprstop command runs the API, never a TUI; keep its dependency boundary test. RigTop is the initial APRS messaging client. A future unified RadioTop client is a separate app/package (React/TypeScript, optional Tauri, to be evaluated); do not introduce a second APRSTop terminal UI.
+
 Every app works alone. Clients consume owner APIs; no cyclic Python imports or mandatory broker. Local storage stays with each owner. No separate GPSTop application: own-position selection is an APRSTop domain service. CW-Sense is independent.
 
 ## 2. Interfaces and runtime boundaries
@@ -112,4 +114,4 @@ Later consider a single uv workspace monorepo only if changes frequently span ap
 
 ## 8. Implementation gates
 
-First: generic KISS RF + messaging UI + trusted own GPS. Second: APIs/ownership and simulator scenario with independent processes. Third: unified read view + opt-in maps. Later: verified additional transports and explicitly configured gateways. Validate fake endpoints, no RF TX on startup, no duplicate transmit, no stale/remote fix use, honest disconnect/failure status. Actual hardware smoke check is receive-first with operator-controlled transmissions only when requested. See [field scenarios #47](https://github.com/theresiasnow/rigtop/issues/47).
+First: generic KISS RF + existing RigTop messaging client + trusted own GPS. Second: APIs/ownership and simulator scenario with independent processes. Third: unified read view + opt-in maps. Later: verified additional transports and explicitly configured gateways. Validate fake endpoints, no RF TX on startup, no duplicate transmit, no stale/remote fix use, honest disconnect/failure status. Actual hardware smoke check is receive-first with operator-controlled transmissions only when requested. See [field scenarios #47](https://github.com/theresiasnow/rigtop/issues/47).
