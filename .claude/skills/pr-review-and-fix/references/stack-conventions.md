@@ -18,11 +18,16 @@
     `clients`; `address` is its own field, never part of `label`;
   - zone lookups only via `rigtop.zones.lookup(lat, lon)`;
   - config is loaded once in `cli.main()` and passed down; never re-read TOML at runtime;
-  - `TxWatchdog`, `resolve_position`, `collect_meters` live in `rigtop/app.py`;
+  - `TxWatchdog` is defined in `rigtop/watchdog.py` and re-exported from `rigtop/app.py`
+    (import it from `rigtop.app`); `resolve_position`, `collect_meters` live in `rigtop/app.py`;
   - multiple rigs: `[[rig]]` + `[rig.rigctld]`, `cfg.select_rig(name)`.
 - **Radio safety:** never add code that transmits (PTT, beacons) without an explicit opt-in;
   never report PTT released/RX unless it was read back as RX; do not add blocking I/O to the
   Textual UI thread; one command in flight on the `RigctldSource` socket.
 - **Tests:** `tests/` with pytest; fake servers on `127.0.0.1` port 0, no real hardware or
   external hosts; must pass on Linux and Windows. A bug fix gets a test that fails without it.
+- **rigctld protocol assumptions:** a test fake is not evidence of what rigctld does. When a
+  change depends on how rigctld replies (framing, silence, caching), also drive the code against
+  the installed `rigctld` (`rigctld -m 1 -t <port> -T 127.0.0.1`, Hamlib's dummy rig) and report
+  that as its own tier.
 - **Scope:** touch only your assigned file. Do not run git commands that change shared state.

@@ -57,6 +57,9 @@ conditions. Tests must not open real sockets to external hosts, touch real seria
 need a radio: fake servers on `127.0.0.1` port 0 are the pattern (see `tests/test_rigctld.py`).
 Tests run on Linux and Windows in CI: no hardcoded path separators, no CRLF assumptions, no
 POSIX-only calls. New behaviour needs a test; a bug fix needs one that fails without the fix.
+A new test for a high-risk invariant must be shown failing against a deliberate break of the
+behaviour it names (hand-injected fault, restored afterwards), and a fake peer must model the
+real peer's observable behaviour (silence, caching, partial replies), not a convenient one.
 Apply the shared `references/test-quality.md` contract.
 
 ## Agent 5 — domain risk: RF safety and rig protocol (`lens: domain`)

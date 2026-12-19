@@ -4,7 +4,8 @@
 
 ```
 rigtop/
-  app.py           # poll loop, TxWatchdog, resolve_position, collect_meters
+  app.py           # poll loop, resolve_position, collect_meters (re-exports TxWatchdog)
+  watchdog.py      # TxWatchdog: TX time-out, PTT release confirmed by read-back, re-key alert
   cli.py           # main() + phase helper functions, AppResources dataclass
   config.py        # Pydantic config models + TOML loader
   geo.py           # maidenhead, NMEA sentence builders, format_position
@@ -39,7 +40,7 @@ tests/
 - Zone lookups always go through `rigtop.zones.lookup(lat, lon)` (cached, offline)
 - Config is loaded once in `cli.main()` — pass values down, don't re-read TOML at runtime
 - Multiple rigs: use `[[rig]]` + `[rig.rigctld]` in TOML; `cfg.select_rig(name)` switches active rig
-- `except (A, B):` — always use tuple form; bare `except A, B:` silently only catches `A` in Python 3
+- `except A, B:` without `as` is valid on Python 3.14 (PEP 758; this repo requires >=3.14) and catches both; `ruff format` writes it that way, so don't hand-edit it either way. With `as` the tuple needs parentheses: `except (A, B) as e:`
 - Type checker: mypy (not yet enforced on all files)
 
 ## Running
