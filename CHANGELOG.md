@@ -1,3 +1,9 @@
+## v0.12.1 (2026-12-19)
+
+### Refactor
+
+- **aprsd**: rename the aprstop integration to aprsd (#49)
+
 ## v0.12.0 (2026-12-19)
 
 ### Feat
