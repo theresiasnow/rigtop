@@ -10,6 +10,7 @@ from collections import deque
 from typing import ClassVar
 
 from loguru import logger
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from textual import on, work
@@ -1386,9 +1387,11 @@ class RigtopApp(App[None]):
         static_pos: Position | None = None,
         watchdog=None,
         beacon_disabled: bool = False,
+        aprstop_send=None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
+        self._aprstop_send = aprstop_send  # (dest, text) -> SendResult, or None
         self._rig = rig
         self._sinks = sinks
         self._dw_launcher = dw_launcher
@@ -2319,11 +2322,27 @@ class RigtopApp(App[None]):
             self.notify(f"Failed to set mode {mode}", severity="error")
 
     def _cmd_msg(self, args: list[str]) -> None:
-        if not self._aprs_active:
-            self.notify("APRS not active — use :aprs on first", severity="warning")
-            return
         if len(args) < 2:
             self.notify("Usage: msg <CALL> <text>", severity="warning")
+            return
+        if self._aprstop_send is not None:
+            # aprstop owns the radio route; it reports the real outcome (and shows the
+            # message in the panel on the next poll).
+            dest, text = args[0].upper(), " ".join(args[1:])
+            send = self._aprstop_send
+
+            def _send_via_aprstop() -> None:
+                result = send(dest, text)
+                self.call_from_thread(
+                    self.notify,
+                    escape(result.text),
+                    severity="information" if result.ok else "error",
+                )
+
+            threading.Thread(target=_send_via_aprstop, daemon=True).start()
+            return
+        if not self._aprs_active:
+            self.notify("APRS not active — use :aprs on first", severity="warning")
             return
         sinks = [
             s

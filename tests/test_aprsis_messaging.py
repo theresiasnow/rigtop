@@ -193,6 +193,7 @@ class TestCmdMsg:
             calls.append((msg, kw))
 
         app = SimpleNamespace(
+            _aprstop_send=None,
             _aprs_active=True,
             _sinks=[sink],
             _msg_buffer=sink.msg_buffer,
