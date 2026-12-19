@@ -10,6 +10,7 @@ Sinks: console, tui, wsjtx
 from __future__ import annotations
 
 import argparse
+import functools
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -465,11 +466,13 @@ def main() -> None:
     if cfg.direwolf is not None:
         dw_client = DirewolfClient(host=cfg.direwolf.host, port=cfg.direwolf.port)
     aprs_buf, msg_buf = _wire_buffers(sinks, dw_client, beacon_disabled)
+    aprstop_send = None
     if cfg.aprstop is not None and cfg.aprstop.enabled:
-        # Read-only aprstop inbox replaces the Messages panel contents; `:msg` still
-        # sends through rigtop's own APRS-IS sink until sending moves to aprstop.
-        from rigtop.sources.aprstop import AprstopInbox
+        # aprstop's inbox replaces the Messages panel contents and `:msg` sends
+        # through aprstop instead of rigtop's own APRS-IS sink.
+        from rigtop.sources.aprstop import AprstopInbox, send_message
 
+        aprstop_send = functools.partial(send_message, cfg.aprstop.url, cfg.aprstop.token)
         msg_buf = MessageBuffer()
         AprstopInbox(cfg.aprstop.url, cfg.aprstop.token, msg_buf, cfg.aprstop.poll_interval).start()
 
@@ -545,6 +548,7 @@ def main() -> None:
                 static_pos=static_pos,
                 watchdog=cfg.watchdog,
                 beacon_disabled=beacon_disabled,
+                aprstop_send=aprstop_send,
             )
             app.run(mouse=cfg.mouse)
         else:

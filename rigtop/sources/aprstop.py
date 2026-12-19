@@ -6,6 +6,8 @@ import json
 import threading
 import urllib.error
 import urllib.request
+import uuid
+from dataclasses import dataclass
 
 from loguru import logger
 
@@ -33,6 +35,65 @@ def fetch_messages(url: str, token: str, timeout: float = 5.0) -> list[dict]:
     if not isinstance(msgs, list):
         raise TypeError("unexpected aprstop response")
     return [m for m in reversed(msgs) if isinstance(m, dict)]  # API is newest first
+
+
+@dataclass(frozen=True)
+class SendResult:
+    ok: bool
+    text: str  # one line for the user
+
+
+def _error_text(e: urllib.error.HTTPError) -> str:
+    """Turn an aprstop error response into one honest line."""
+    code, msg = "", ""
+    try:
+        err = json.load(e).get("error", {})
+        code, msg = str(err.get("code", "")), str(err.get("message", ""))
+    except ValueError, AttributeError, OSError:
+        pass
+    detail = (f"{code}: {msg}" if code and msg else code or msg or f"HTTP {e.code}")[:200]
+    if e.code in (401, 403):
+        return "Not sent: aprstop rejected the token (check [aprstop] token)"
+    if e.code == 429:
+        retry = e.headers.get("Retry-After")
+        return f"Not sent: rate limited{f', retry in {retry}s' if retry else ''}"
+    if e.code == 502:
+        return f"Not sent: transmit failed ({detail})"
+    return f"Not sent: {detail}"
+
+
+def send_message(url: str, token: str, dest: str, text: str, timeout: float = 10.0) -> SendResult:
+    """POST /v1/messages on the aprs-is route. Never raises; says exactly what happened."""
+    body = json.dumps(
+        {
+            "dest": dest,
+            "text": text,
+            "route": "aprs-is",
+            "client_ref": f"rigtop-{uuid.uuid4().hex[:12]}",
+        }
+    ).encode()
+    req = urllib.request.Request(
+        f"{url.rstrip('/')}/v1/messages",
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):
+            pass
+    except urllib.error.HTTPError as e:
+        return SendResult(False, _error_text(e))
+    except urllib.error.URLError as e:
+        return SendResult(False, f"Not sent: aprstop unreachable ({e.reason})")
+    except TimeoutError:
+        return SendResult(False, "aprstop did not answer in time: the message may have been sent")
+    except OSError as e:
+        return SendResult(False, f"aprstop connection lost: the message may have been sent ({e})")
+    return SendResult(True, f"→ {dest}: {text}")
 
 
 class AprstopInbox:
