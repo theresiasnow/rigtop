@@ -1,3 +1,9 @@
+## v0.12.2 (2026-12-19)
+
+### Fix
+
+- **cli**: write UTF-8 to stdout and stderr so the banner survives redirects (#52)
+
 ## v0.12.1 (2026-12-19)
 
 ### Refactor
