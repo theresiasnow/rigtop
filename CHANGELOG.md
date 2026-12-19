@@ -1,3 +1,9 @@
+## v0.12.0 (2026-12-19)
+
+### Feat
+
+- **aprstop**: send :msg through aprstop when [aprstop] is enabled (#42)
+
 ## v0.11.0 (2026-12-19)
 
 ### Feat
