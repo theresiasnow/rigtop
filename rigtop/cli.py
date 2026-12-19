@@ -190,6 +190,29 @@ def _create_sinks(cfg: Config) -> tuple[list[PositionSink], set[int]]:
     return sinks, disabled_ids
 
 
+def _hand_messaging_to_aprsd(sinks: list[PositionSink]) -> int:
+    """Stop legacy sinks from acking, sending or retrying messages. Returns how many were muted.
+
+    With [aprsd] enabled the service owns ACKs and retries; a second ACK from the
+    APRS-IS sink would acknowledge the same message twice. Beacons are unaffected.
+    """
+    muted = 0
+    for sink in sinks:
+        disable = getattr(sink, "disable_messaging", None)
+        if callable(disable):
+            disable()
+            muted += 1
+    if muted:
+        logger.warning(
+            "[aprsd] is enabled: the aprsis sink no longer acks, sends or retries messages"
+        )
+        _console.print(
+            "  [yellow]aprsd owns APRS messaging:[/yellow] the aprsis sink will not "
+            "ack, send or retry messages (beacons unchanged)"
+        )
+    return muted
+
+
 def _wire_buffers(
     sinks: list[PositionSink],
     dw_client: DirewolfClient | None,
@@ -486,6 +509,7 @@ def main() -> None:
         from rigtop.sources.aprsd import AprsdInbox, send_message
 
         aprsd_send = functools.partial(send_message, cfg.aprsd.url, cfg.aprsd.token)
+        _hand_messaging_to_aprsd(sinks)
         msg_buf = MessageBuffer()
         AprsdInbox(cfg.aprsd.url, cfg.aprsd.token, msg_buf, cfg.aprsd.poll_interval).start()
 
