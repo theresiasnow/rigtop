@@ -23,7 +23,8 @@ No repo-defined reviewer types: use `general-purpose` for all five slots. (`rigt
 
 Logic errors, wrong or missing handling of `None`/empty/error returns, off-by-one and unit
 errors (Hz vs MHz vs kHz, dB vs 0–1 levels, degrees vs NMEA ddmm.mmmm), exception handling that
-swallows or mis-catches (use tuple form unless `ruff format` has normalised it), resource
+swallows or mis-catches (on 3.14 an unparenthesised `except A, B:` without `as` is valid and is
+what `ruff` writes; with `as` it needs parentheses; see `stack-conventions.md`), resource
 leaks (sockets, serial ports, subprocesses, threads not joined), time handling (use
 `time.monotonic()` for durations, never wall-clock), and state that goes stale after a
 reconnect. Also: does the code do what the PR body says it does?
@@ -34,8 +35,9 @@ The sources/sinks split (`rigtop/sources/*`, `rigtop/sinks/*`), and the conventi
 `CLAUDE.md`: every `connections()` dict has `label`, `kind`, `status` and optionally `address`
 and `clients`, with `address` a separate field and never embedded in `label`; zone lookups only
 through `rigtop.zones.lookup(lat, lon)`; config loaded once in `cli.main()` and passed down,
-never re-read at runtime; `TxWatchdog`, `resolve_position`, `collect_meters` imported from
-`rigtop.app`, not re-implemented. Flag a second implementation of something that already
+never re-read at runtime; `TxWatchdog` imported from `rigtop.watchdog` (sinks must not import
+`rigtop.app`; `app.py` only re-exports it), `resolve_position` and `collect_meters` imported from
+`rigtop.app`, none re-implemented. Flag a second implementation of something that already
 exists, logic added to `tui.py` (≈2,500 lines) that belongs in a source or helper, and new
 coupling between sinks. Circular imports (`rigtop.app` ↔ `rigtop.sinks`) are a known hazard.
 

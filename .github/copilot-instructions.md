@@ -12,7 +12,8 @@ forwards GPS sentences to external apps.
 ```
 rigtop/
   cli.py          — argparse entry point; builds AppResources, calls app.run()
-  app.py          — polling loop; TxWatchdog, collect_meters, resolve_position
+  app.py          — polling loop; collect_meters, resolve_position (re-exports TxWatchdog)
+  watchdog.py     — TxWatchdog: TX time-out, PTT release confirmed by read-back, re-key alert
   config.py       — pydantic TOML models (Config, SinkConfig, RigConfig, …)
   geo.py          — maidenhead grid and position formatting
   sources/

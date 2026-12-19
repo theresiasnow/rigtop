@@ -18,8 +18,9 @@
     `clients`; `address` is its own field, never part of `label`;
   - zone lookups only via `rigtop.zones.lookup(lat, lon)`;
   - config is loaded once in `cli.main()` and passed down; never re-read TOML at runtime;
-  - `TxWatchdog` is defined in `rigtop/watchdog.py` and re-exported from `rigtop/app.py`
-    (import it from `rigtop.app`); `resolve_position`, `collect_meters` live in `rigtop/app.py`;
+  - `TxWatchdog` is defined in `rigtop/watchdog.py`; sinks import it from `rigtop.watchdog`,
+    never from `rigtop.app` (cycle hazard). `rigtop/app.py` re-exports it for existing callers
+    (`tests/test_app.py`). `resolve_position`, `collect_meters` live in `rigtop/app.py`;
   - multiple rigs: `[[rig]]` + `[rig.rigctld]`, `cfg.select_rig(name)`.
 - **Radio safety:** never add code that transmits (PTT, beacons) without an explicit opt-in;
   never report PTT released/RX unless it was read back as RX; do not add blocking I/O to the
