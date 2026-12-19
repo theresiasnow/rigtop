@@ -50,6 +50,8 @@ tests/
 
 ## Running
 
+`make help` lists shortcuts; `make check` runs what CI runs (lint, format check, tests). Plain `uv` commands below work without make.
+
 ```
 uv run rigtop                    # full TUI (first rig)
 uv run rigtop --rig <name>       # select rig by name from [[rig]] config
