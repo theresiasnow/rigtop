@@ -1,3 +1,10 @@
+## v0.10.2 (2026-12-19)
+
+### Fix
+
+- **civ_proxy**: use RigctldSource so set commands are ACKed only on RPRT 0 (#37)
+- **tui**: add --no-mouse / general.mouse so terminal text selection works (#36)
+
 ## v0.10.1 (2026-12-19)
 
 ### Fix
