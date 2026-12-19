@@ -1,3 +1,9 @@
+## v0.13.0 (2026-12-19)
+
+### Feat
+
+- **aprsd**: read GET /v1 for version and capabilities, isolate failures (#57)
+
 ## v0.12.3 (2026-12-19)
 
 ### Fix
