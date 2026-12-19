@@ -1,3 +1,9 @@
+## v0.12.3 (2026-12-19)
+
+### Fix
+
+- **aprsis**: stop the legacy sink acking or retrying while aprsd owns messaging (#56)
+
 ## v0.12.2 (2026-12-19)
 
 ### Fix
