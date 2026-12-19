@@ -119,6 +119,17 @@ port = 11123            # GPS2IP TCP port
 # freq = 144.800        # MHz (EU: 144.800, NA: 144.390)
 # qsy_mode = "FM"
 
+# --- aprstop inbox (read-only) ---
+# Show the message list of a local aprstop instance in the Messages panel.
+# Token: the one aprstop generated on first run (see the aprstop docs for its location).
+# Note: ":msg" still sends through rigtop's own APRS-IS sink; sent messages show up in the
+# panel only if aprstop sent them.
+# [aprstop]
+# enabled = false
+# url = "http://127.0.0.1:8745"
+# token = ""
+# poll_interval = 3     # seconds
+
 # --- TX Watchdog ---
 # Force PTT off if the radio transmits continuously for too long.
 # Protects against stuck TX (e.g. VOX loop, stuck PTT button).

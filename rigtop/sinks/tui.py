@@ -71,6 +71,25 @@ class AprsBuffer:
         return txt
 
 
+_APRSTOP_MARK = {"acked": " ✓", "rejected": " ✗ rejected", "expired": " ✗ no ack",
+                 "failed": " ✗ failed"}  # fmt: skip
+
+
+def _aprstop_row(m: dict) -> tuple[str, str, str]:
+    """(direction "tx"/"rx", peer, display line) for one aprstop message object."""
+    try:
+        when = datetime.datetime.fromisoformat(str(m.get("created", ""))).astimezone()
+        ts = when.strftime("%H:%M:%S")
+    except ValueError:
+        ts = "--:--:--"
+    peer = str(m.get("peer", "?"))
+    text = str(m.get("text", ""))
+    if m.get("direction") == "out":
+        tag = f"{{{m['msgno']}}}" if m.get("msgno") else ""
+        return "tx", peer, f"{ts}  >{peer}: {text}{tag}{_APRSTOP_MARK.get(m.get('state'), '')}"
+    return "rx", peer, f"{ts}  {peer}> {text}"
+
+
 class MessageBuffer:
     """Ring buffer of APRS messages (sent and received)."""
 
@@ -78,6 +97,8 @@ class MessageBuffer:
         self._msgs: deque[tuple[str, str, str]] = deque(maxlen=maxlen)
         self._lock = threading.Lock()  # pushed from sink threads, rendered on the UI thread
         self.unread: int = 0
+        self._status = ""  # shown under the messages, e.g. a poll error
+        self._seen_ids: set[str] | None = None  # aprstop ids seen; None until first load
 
     def push_rx(self, sender: str, text: str, msgno: str = "") -> None:
         ts = datetime.datetime.now().strftime("%H:%M:%S")
@@ -107,18 +128,41 @@ class MessageBuffer:
     def mark_failed(self, msgno: str, reason: str) -> None:
         self._mark_tx(msgno, f" ✗ {reason}")
 
+    def set_status(self, status: str) -> None:
+        with self._lock:
+            self._status = status
+
+    def replace_from_aprstop(self, messages: list[dict]) -> None:
+        """Replace the contents with aprstop message objects (oldest first)."""
+        rows = [(m, *_aprstop_row(m)) for m in messages]
+        with self._lock:
+            self._status = ""
+            ids = {str(m.get("id", "")) for m, *_ in rows}
+            if self._seen_ids is not None:
+                self.unread += sum(
+                    1
+                    for m, direction, *_ in rows
+                    if direction == "rx" and str(m.get("id", "")) not in self._seen_ids
+                )
+            self._seen_ids = ids
+            self._msgs.clear()
+            self._msgs.extend((direction, peer, line) for _m, direction, peer, line in rows)
+
     def render(self, max_lines: int = 8) -> Text:
         with self._lock:
             tail = list(self._msgs)[-max_lines:]
+            status = self._status
         txt = Text()
         if not tail:
-            txt.append(" (no messages)", style="dim")
+            txt.append(f" {status or '(no messages)'}", style="red" if status else "dim")
             return txt
         for i, (direction, _call, line) in enumerate(tail):
             style = "bold yellow" if direction == "rx" else "cyan"
             txt.append(f" {line}", style=style)
             if i < len(tail) - 1:
                 txt.append("\n")
+        if status:
+            txt.append(f"\n {status}", style="red")
         self.unread = 0
         return txt
 
