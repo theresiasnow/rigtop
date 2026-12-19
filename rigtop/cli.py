@@ -82,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Use plain console output instead of TUI",
     )
     parser.add_argument(
+        "--no-mouse",
+        action="store_true",
+        default=False,
+        help="Do not capture the mouse in the TUI, so the terminal's own text selection works",
+    )
+    parser.add_argument(
         "--once",
         action="store_true",
         default=None,
@@ -166,6 +172,8 @@ def _apply_cli_overrides(cfg: Config, args: argparse.Namespace) -> tuple[Config,
         cfg.direwolf.install_path = None
     if args.no_gps:
         cfg.gps_fallback = None
+    if args.no_mouse:
+        cfg.mouse = False
     if args.console:
         cfg.sinks = [SinkConfig(type="console")]
     # Beacon is always disabled at startup; user enables explicitly with :beacon on.
@@ -531,7 +539,7 @@ def main() -> None:
                 watchdog=cfg.watchdog,
                 beacon_disabled=beacon_disabled,
             )
-            app.run()
+            app.run(mouse=cfg.mouse)
         else:
             run(
                 rig,

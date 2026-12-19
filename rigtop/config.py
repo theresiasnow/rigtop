@@ -215,6 +215,7 @@ class Config(BaseModel):
     interval: float = Field(default=0.5, gt=0)
     once: bool = False
     meters: bool = True
+    mouse: bool = True
     log_level: LogLevel = LogLevel.WARNING
     rigs: list[RigConfig] = Field(default_factory=lambda: [RigConfig()])
     rig: RigConfig = Field(default_factory=RigConfig)
@@ -301,6 +302,7 @@ def load_config(path: Path | None) -> Config:
         interval=general.get("interval", 2.0),
         once=general.get("once", False),
         meters=general.get("meters", True),
+        mouse=general.get("mouse", True),
         log_level=general.get("log_level", "WARNING").upper(),
         rigs=rigs,
         rigctld=RigctldConfig(**rigctld_raw) if rigctld_raw else None,
