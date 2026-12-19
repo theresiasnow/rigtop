@@ -13,71 +13,13 @@ from rigtop.config import WatchdogConfig
 from rigtop.geo import maidenhead
 from rigtop.sinks import PositionSink
 from rigtop.sources import GpsSource, Position
-from rigtop.sources.rigctld import RigctldSource
+from rigtop.sources.rigctld import RigctldSource, optional_read
+from rigtop.watchdog import TxWatchdog
 from rigtop.zones import lookup as _zone_lookup
 
 
 def _is_tui(sink: PositionSink) -> bool:
     return getattr(sink, "tui", False)
-
-
-# ---------------------------------------------------------------------------
-# TX watchdog
-# ---------------------------------------------------------------------------
-
-
-class TxWatchdog:
-    """Tracks TX duration and trips PTT off when the timeout is exceeded."""
-
-    def __init__(self, cfg: WatchdogConfig | None) -> None:
-        self._cfg = cfg
-        self._tx_start: float | None = None
-        self._tripped: bool = False
-        self._prev_ptt: bool = False
-
-    @property
-    def tripped(self) -> bool:
-        return self._tripped
-
-    def update(self, ptt: bool | None, rig: RigctldSource, extras: dict, tui_sink) -> None:
-        """Update watchdog state; force PTT off and mutate *extras* if tripped."""
-        ptt_bool = bool(ptt)
-
-        # Edge detection
-        if ptt_bool and not self._prev_ptt:
-            self._tx_start = time.monotonic()
-            logger.info("TX started")
-        elif not ptt_bool and self._prev_ptt:
-            if self._tx_start is not None:
-                tx_dur = time.monotonic() - self._tx_start
-                logger.info("TX ended after {:.1f}s", tx_dur)
-            else:
-                logger.info("TX ended")
-            if self._tripped:
-                logger.info("TX watchdog reset — radio back to RX")
-            self._tx_start = None
-            self._tripped = False
-        self._prev_ptt = ptt_bool
-
-        if self._cfg is None or ptt is None:
-            return
-
-        if ptt_bool:
-            if self._tx_start is None:
-                self._tx_start = time.monotonic()
-            tx_dur = time.monotonic() - self._tx_start
-            if not self._tripped and tx_dur >= self._cfg.tx_timeout:
-                self._tripped = True
-                logger.critical(
-                    "TX WATCHDOG: transmitting for {:.0f}s (limit {}s) — forcing PTT off",
-                    tx_dur,
-                    self._cfg.tx_timeout,
-                )
-                rig.set_ptt(False)
-                extras["ptt"] = False
-                extras["wd_tripped"] = True
-                if tui_sink is not None:
-                    tui_sink.show_watchdog_alert(tx_dur, self._cfg.tx_timeout)
 
 
 # ---------------------------------------------------------------------------
@@ -111,11 +53,11 @@ def resolve_position(
 def collect_meters(rig: RigctldSource) -> dict[str, float]:
     """Poll all rig meters and return a flat dict."""
     m: dict[str, float] = {}
-    strength = rig.get_strength()
+    strength = optional_read(rig.get_strength)
     if strength is not None:
         m["STRENGTH"] = strength
     m.update(rig.get_meters(levels=["ALC", "SWR", "RFPOWER_METER", "COMP_METER"]))
-    rfpower = rig.get_level("RFPOWER")
+    rfpower = optional_read(rig.get_level, "RFPOWER")
     if rfpower is not None:
         m["RFPOWER"] = rfpower
     return m
@@ -234,6 +176,22 @@ def _key_listener(stop: threading.Event, tui_sink=None) -> None:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
+def _report_watchdog(wd_extras: dict, has_tui: bool) -> None:
+    """Console notice for a watchdog outcome (the TUI raises its own alert)."""
+    event = wd_extras.get("wd_event")
+    if has_tui or event is None:
+        return
+    if event == "released":
+        print("!! TX WATCHDOG: PTT forced OFF (radio confirmed in RX)")
+    elif event == "rekeying":
+        print(
+            "!! TX WATCHDOG: radio keeps re-keying after PTT release — "
+            "check the radio or other software!"
+        )
+    else:
+        print("!! TX WATCHDOG: PTT release NOT confirmed — radio may still be transmitting!")
+
+
 # ---------------------------------------------------------------------------
 # Main polling loop
 # ---------------------------------------------------------------------------
@@ -274,23 +232,35 @@ def run(
 
     while True:
         try:
+            # Watchdog first and independent of GPS: it must see every poll.
+            wd_extras: dict = {}
+            try:
+                raw_ptt = rig.get_ptt()
+            except OSError:
+                wd.update(None, rig, wd_extras)  # comms lost during TX?
+                _report_watchdog(wd_extras, has_tui)
+                raise
+            wd_extras["ptt"] = raw_ptt
+            wd.update(raw_ptt, rig, wd_extras)
+            _report_watchdog(wd_extras, has_tui)
+
             pos, gps_src = resolve_position(rig, gps_fallback, static_pos)
             now_str = datetime.datetime.now().strftime("%H:%M:%S")
 
             if pos is not None:
                 grid = maidenhead(pos.lat, pos.lon)
-                mode, passband = rig.get_mode_and_passband()
+                mode, passband = optional_read(rig.get_mode_and_passband, default=(None, None))
                 extras: dict = {
                     "source_label": str(rig),
                     "gps_src": gps_src,
-                    "freq": rig.get_frequency(),
+                    "freq": optional_read(rig.get_frequency),
                     "mode": mode,
                     "passband": passband,
-                    "ptt": rig.get_ptt(),
+                    "ptt": wd_extras["ptt"],
+                    "wd_tripped": wd_extras["wd_tripped"],
+                    "wd_release_failed": wd_extras["wd_release_failed"],
                     "location": _zone_lookup(pos.lat, pos.lon),
                 }
-
-                wd.update(extras["ptt"], rig, extras, tui_sink)
 
                 if meters:
                     extras["meters"] = collect_meters(rig)

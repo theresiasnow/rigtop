@@ -187,7 +187,15 @@ install_path = "c:\\direwolf"  # set to enable launcher
 
 Forces PTT off if the radio transmits continuously for longer than `tx_timeout` seconds.
 Protects against stuck TX from VOX loops, stuck PTT buttons, or software bugs.
-The TUI shows a full-screen alert and a blinking **WD** badge when the watchdog trips.
+After forcing PTT off it waits ~1.2 s (Hamlib caches PTT for 1 s) and only counts the release
+if PTT reads back as RX. A failed release is retried every poll and shown in the TUI as
+**⚠ PTT RELEASE FAILED** (with a 30 s error notification). If the radio keys up again right
+after releases, the TUI shows **⚠ RE-KEYING**. An unknown PTT state is shown as `? PTT unknown`;
+a TX already in progress keeps being timed through a comms loss. In console mode the watchdog
+prints `!! TX WATCHDOG` lines instead.
+The readback is only as reliable as the rig's CAT PTT status — for rigs that cannot report PTT,
+a release is reported on a best-effort basis. The radio's own TX time-out remains the
+independent safeguard.
 Remove this section to disable.
 
 ```toml
@@ -320,7 +328,10 @@ Tab completion is supported. Press `Esc` to cancel.
 | **APRS RF** | — | NMEA sink active; Direwolf/PinPoint receiving GPS |
 | **APRS IG** | — | APRS-IS internet gateway connected |
 | **APRS** | — | APRS mode active without IS or RF detail |
-| **⚠ WATCHDOG** | — | TX watchdog tripped — PTT was forced off |
+| **⚠ WATCHDOG** | — | TX watchdog tripped — PTT was forced off and read back as RX |
+| **⚠ PTT RELEASE FAILED** | — | TX watchdog could not confirm PTT off — retried every poll |
+| **⚠ RE-KEYING** | — | Radio keys up again right after watchdog releases — check radio / other software |
+| **? PTT unknown** | — | Rig panel: PTT state could not be read (a running TX is still timed) |
 
 ### TUI panels
 
@@ -461,7 +472,8 @@ Logs are written to `rigtop.log` in the current directory (5 MB rotation, 3 file
 ```
 rigtop/
   cli.py                   Entry point, CLI parsing, sink/source wiring
-  app.py                   Poll loop, TxWatchdog, resolve_position, collect_meters
+  app.py                   Poll loop, resolve_position, collect_meters
+  watchdog.py              TxWatchdog (re-exported from app.py)
   config.py                TOML config loader, Pydantic models
   geo.py                   Maidenhead, NMEA sentence builders, coordinate formatting
   zones.py                 CQ/IARU zone + country lookup from lat/lon
