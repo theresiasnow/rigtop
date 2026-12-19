@@ -70,3 +70,7 @@ uv run ruff check rigtop/        # lint
    gh pr checks <number>
    gh run view <run-id> --log-failed
    ```
+
+## Issues
+
+File and triage issues per the overlays in `.claude/skills/github-issues/references/` (search first, one type label plus one priority `p0`-`p3`; write "priority guessed" when you chose it). Claim with `scripts/claim_issue.sh <issue> <type>/<slug>` before creating a worktree. `scripts/claim_issue.sh` is vendored from claude-skills and must stay byte-identical: never edit it here; check with `python3 -I ~/Project/claude-skills/scripts/check-vendored.py <repo>`.
