@@ -13,13 +13,13 @@ read-polls that HRD issues at high rate.
 
 from __future__ import annotations
 
-import socket
 import threading
 
 from loguru import logger
 
 from rigtop.sinks import PositionSink, register_sink
 from rigtop.sources import Position
+from rigtop.sources.rigctld import RigctldSource
 
 # ---------------------------------------------------------------------------
 # CI-V constants
@@ -166,8 +166,6 @@ class CivProxySink(PositionSink):
     ) -> None:
         self.device = device
         self.baudrate = baudrate
-        self._rigctld_host = host
-        self._rigctld_port = port
         if rig_addr:
             self.rig_addr = rig_addr
         elif rig_name:
@@ -178,8 +176,10 @@ class CivProxySink(PositionSink):
         self._stop = threading.Event()
         self._reader_thread: threading.Thread | None = None
         self._serial_lock = threading.Lock()  # guards serial writes
-        self._rigctld_sock: socket.socket | None = None
-        self._rigctld_lock = threading.Lock()  # guards rigctld socket
+        # Own dedicated rigctld connection, never shared with the poll loop. RigctldSource
+        # frames replies through the terminal "RPRT n" line and reports failure, so a
+        # set command is only ACKed when rigctld confirmed it with RPRT 0.
+        self._rigctld = RigctldSource(host, port, timeout=3.0)
         # Cached rig state (updated each poll cycle via send())
         self._freq_hz: int = 0
         self._mode: str = "USB"
@@ -221,15 +221,10 @@ class CivProxySink(PositionSink):
             logger.warning("civ_proxy: cannot open {}: {}", self.device, exc)
             self._serial = None
             return
-        # Own dedicated rigctld connection — never shared with the poll loop
         try:
-            sock = socket.create_connection((self._rigctld_host, self._rigctld_port), timeout=5)
-            sock.settimeout(3.0)
-            self._rigctld_sock = sock
+            self._rigctld.connect()
             logger.info(
-                "CI-V proxy rigctld connection {}:{}",
-                self._rigctld_host,
-                self._rigctld_port,
+                "CI-V proxy rigctld connection {}:{}", self._rigctld.host, self._rigctld.port
             )
         except OSError as exc:
             logger.warning("civ_proxy: cannot connect to rigctld: {}", exc)
@@ -246,12 +241,7 @@ class CivProxySink(PositionSink):
             except OSError:
                 pass
             self._serial = None
-        if self._rigctld_sock:
-            try:
-                self._rigctld_sock.close()
-            except OSError:
-                pass
-            self._rigctld_sock = None
+        self._rigctld.close()
         if self._reader_thread:
             self._reader_thread.join(timeout=3)
 
@@ -404,35 +394,12 @@ class CivProxySink(PositionSink):
         mode_data = _mode_to_bytes(self._mode)
         return _build_frame(caller, self.rig_addr, 0x04, data=mode_data)
 
-    def _send_rigctld(self, cmd: str) -> str:
-        """Send a command on the proxy's own rigctld socket (thread-safe)."""
-        with self._rigctld_lock:
-            sock = self._rigctld_sock
-            if sock is None:
-                return ""
-            try:
-                sock.sendall((cmd + "\n").encode())
-                resp = b""
-                while True:
-                    chunk = sock.recv(4096)
-                    if not chunk:
-                        break
-                    resp += chunk
-                    if resp.endswith(b"\n"):
-                        break
-                return resp.decode().strip()
-            except OSError as exc:
-                logger.warning("CI-V rigctld error: {}", exc)
-                self._rigctld_sock = None
-                return ""
-
     def _handle_set_freq(self, payload: bytes, caller: int) -> bytes:
         if len(payload) < 5:
             return _nak_frame(caller, self.rig_addr)
         freq_hz = _bcd_to_freq(payload[:5])
         logger.info("CI-V: set freq {} Hz", freq_hz)
-        resp = self._send_rigctld(f"+F {freq_hz}")
-        if "RPRT 0" in resp or not resp:
+        if self._rigctld.set_freq(freq_hz):
             self._freq_hz = freq_hz
             return _ack_frame(caller, self.rig_addr)
         return _nak_frame(caller, self.rig_addr)
@@ -442,8 +409,7 @@ class CivProxySink(PositionSink):
             return _nak_frame(caller, self.rig_addr)
         mode_name, filt = _bytes_to_mode(payload)
         logger.info("CI-V: set mode {} filter {}", mode_name, filt)
-        resp = self._send_rigctld(f"+M {mode_name} 0")
-        if "RPRT 0" in resp or not resp:
+        if self._rigctld.set_mode(mode_name):
             self._mode = mode_name
             return _ack_frame(caller, self.rig_addr)
         return _nak_frame(caller, self.rig_addr)
@@ -488,8 +454,7 @@ class CivProxySink(PositionSink):
         # Set PTT
         desired = payload[1] != 0x00
         logger.info("CI-V: set PTT {}", "TX" if desired else "RX")
-        resp = self._send_rigctld(f"+T {1 if desired else 0}")
-        if "RPRT 0" in resp or not resp:
+        if self._rigctld.set_ptt(desired):
             self._ptt = desired
             return _ack_frame(caller, self.rig_addr)
         return _nak_frame(caller, self.rig_addr)
