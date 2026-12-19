@@ -7,6 +7,7 @@ Supports APRS message send/receive with acknowledgement.
 
 from __future__ import annotations
 
+import random
 import re
 import socket
 import threading
@@ -84,7 +85,10 @@ class AprsIsSink(PositionSink):
         self.msg_buffer = None  # MessageBuffer, set by cli.py
 
         # Messaging state
-        self._msg_seq = 0  # outgoing message sequence number
+        # Random start so msgnos don't repeat across restarts; a late ack for
+        # a previous run's message must not match a new one.
+        self._msg_seq = random.randrange(1, 100000)
+        self._msg_lock = threading.Lock()  # guards _msg_seq and _pending_acks
         self._pending_acks: dict[str, tuple[str, str, int, float]] = {}
         # {msgno: (dest, text, retries_left, next_retry_time)}
         self._retry_interval = 30.0
@@ -201,8 +205,9 @@ class AprsIsSink(PositionSink):
         ack_m = _ACK_RE.match(body)
         if ack_m:
             msgno = ack_m.group("msgno")
-            if msgno in self._pending_acks:
-                del self._pending_acks[msgno]
+            with self._msg_lock:
+                was_pending = self._pending_acks.pop(msgno, None) is not None
+            if was_pending:
                 logger.info("APRS msg ack received: {}", msgno)
                 if self.msg_buffer is not None:
                     self.msg_buffer.mark_ack(msgno)
@@ -211,8 +216,11 @@ class AprsIsSink(PositionSink):
         rej_m = _REJ_RE.match(body)
         if rej_m:
             msgno = rej_m.group("msgno")
-            self._pending_acks.pop(msgno, None)
+            with self._msg_lock:
+                was_pending = self._pending_acks.pop(msgno, None) is not None
             logger.info("APRS msg rejected: {}", msgno)
+            if was_pending and self.msg_buffer is not None:
+                self.msg_buffer.mark_failed(msgno, "rejected")
             return
 
         # It's a regular message to us — extract text and msgno
@@ -245,40 +253,56 @@ class AprsIsSink(PositionSink):
             logger.warning("APRS ack send failed: {}", e)
 
     def send_message(self, dest: str, text: str) -> str | None:
-        """Send an APRS message to dest callsign. Returns msgno."""
+        """Send an APRS message to dest callsign. Returns msgno, or None if not sent.
+
+        Blocks on the socket, so call it from a worker thread, not the UI thread.
+        """
         with self._lock:
             sock = self._sock
             connected = self._connected
         if not connected or sock is None:
             return None
 
-        self._msg_seq = (self._msg_seq + 1) % 100000
-        msgno = str(self._msg_seq)
-        dest_padded = f"{dest.upper():<9}"
-        packet = f"{self._callsign}>APRS,TCPIP*::{dest_padded}:{text}{{{msgno}\r\n"
-        try:
-            sock.sendall(packet.encode("ascii"))
-            logger.info("APRS msg sent to {}: {} {{{}}}", dest, text, msgno)
-            # Track for ack
+        dest = dest.upper()
+        with self._msg_lock:
+            for _ in range(100000):
+                self._msg_seq = self._msg_seq % 99999 + 1  # 1..99999, never 0
+                if str(self._msg_seq) not in self._pending_acks:
+                    break
+            else:
+                logger.warning("APRS msg dropped: no free message number")
+                return None
+            msgno = str(self._msg_seq)
+            # Register before sending: an ack can arrive before sendall returns.
             self._pending_acks[msgno] = (
                 dest,
                 text,
                 self._max_retries,
                 time.monotonic() + self._retry_interval,
             )
-            if self.msg_buffer is not None:
-                self.msg_buffer.push_tx(dest.upper(), text, msgno)
-        except OSError as e:
+        if self.msg_buffer is not None:
+            self.msg_buffer.push_tx(dest, text, msgno)
+        dest_padded = f"{dest:<9}"
+        packet = f"{self._callsign}>APRS,TCPIP*::{dest_padded}:{text}{{{msgno}\r\n"
+        try:
+            sock.sendall(packet.encode("ascii"))
+        except (OSError, UnicodeEncodeError) as e:
             logger.warning("APRS msg send failed: {}", e)
+            with self._msg_lock:
+                self._pending_acks.pop(msgno, None)
+            if self.msg_buffer is not None:
+                self.msg_buffer.mark_failed(msgno, "send failed")
             return None
-        else:
-            return msgno
+        logger.info("APRS msg sent to {}: {} {{{}}}", dest, text, msgno)
+        return msgno
 
     def _retry_pending(self) -> None:
         """Resend unacknowledged messages (called from keepalive loop)."""
         now = time.monotonic()
+        with self._msg_lock:
+            snapshot = list(self._pending_acks.items())
         expired = []
-        for msgno, (dest, text, retries, next_t) in list(self._pending_acks.items()):
+        for msgno, (dest, text, retries, next_t) in snapshot:
             if now < next_t:
                 continue
             if retries <= 0:
@@ -292,13 +316,26 @@ class AprsIsSink(PositionSink):
                 break
             try:
                 sock.sendall(packet.encode("ascii"))
-                logger.debug("APRS msg retry to {} msgno={}", dest, msgno)
-                self._pending_acks[msgno] = (dest, text, retries - 1, now + self._retry_interval)
             except OSError:
                 break
+            logger.debug("APRS msg retry to {} msgno={}", dest, msgno)
+            with self._msg_lock:
+                # Skip if an ack/rej removed it while we were sending.
+                if msgno in self._pending_acks:
+                    self._pending_acks[msgno] = (
+                        dest,
+                        text,
+                        retries - 1,
+                        now + self._retry_interval,
+                    )
         for msgno in expired:
-            del self._pending_acks[msgno]
+            with self._msg_lock:
+                gone = self._pending_acks.pop(msgno, None) is None
+            if gone:
+                continue
             logger.warning("APRS msg {} gave up after retries", msgno)
+            if self.msg_buffer is not None:
+                self.msg_buffer.mark_failed(msgno, "no ack")
 
     def _keepalive_loop(self) -> None:
         """Send keepalive comments, retry messages, and handle reconnects."""

@@ -76,29 +76,40 @@ class MessageBuffer:
 
     def __init__(self, maxlen: int = 100) -> None:
         self._msgs: deque[tuple[str, str, str]] = deque(maxlen=maxlen)
+        self._lock = threading.Lock()  # pushed from sink threads, rendered on the UI thread
         self.unread: int = 0
 
     def push_rx(self, sender: str, text: str, msgno: str = "") -> None:
         ts = datetime.datetime.now().strftime("%H:%M:%S")
         tag = f"{{{msgno}}}" if msgno else ""
-        self._msgs.append(("rx", sender, f"{ts}  {sender}> {text}{tag}"))
-        self.unread += 1
+        with self._lock:
+            self._msgs.append(("rx", sender, f"{ts}  {sender}> {text}{tag}"))
+            self.unread += 1
 
     def push_tx(self, dest: str, text: str, msgno: str = "", acked: bool = False) -> None:
         ts = datetime.datetime.now().strftime("%H:%M:%S")
         tag = f"{{{msgno}}}" if msgno else ""
         status = " ✓" if acked else ""
-        self._msgs.append(("tx", dest, f"{ts}  >{dest}: {text}{tag}{status}"))
+        with self._lock:
+            self._msgs.append(("tx", dest, f"{ts}  >{dest}: {text}{tag}{status}"))
+
+    def _mark_tx(self, msgno: str, suffix: str) -> None:
+        with self._lock:
+            for i in range(len(self._msgs) - 1, -1, -1):
+                d, c, line = self._msgs[i]
+                if d == "tx" and f"{{{msgno}}}" in line and "✓" not in line and "✗" not in line:
+                    self._msgs[i] = (d, c, line + suffix)
+                    break
 
     def mark_ack(self, msgno: str) -> None:
-        for i in range(len(self._msgs) - 1, -1, -1):
-            d, c, line = self._msgs[i]
-            if d == "tx" and f"{{{msgno}}}" in line and "✓" not in line:
-                self._msgs[i] = (d, c, line + " ✓")
-                break
+        self._mark_tx(msgno, " ✓")
+
+    def mark_failed(self, msgno: str, reason: str) -> None:
+        self._mark_tx(msgno, f" ✗ {reason}")
 
     def render(self, max_lines: int = 8) -> Text:
-        tail = list(self._msgs)[-max_lines:]
+        with self._lock:
+            tail = list(self._msgs)[-max_lines:]
         txt = Text()
         if not tail:
             txt.append(" (no messages)", style="dim")
@@ -2279,10 +2290,22 @@ class RigtopApp(App[None]):
             self.notify("No APRS-IS sink configured", severity="warning")
             return
         dest, text = args[0].upper(), " ".join(args[1:])
-        sinks[0].send_message(dest, text)
-        if self._msg_buffer:
-            self._msg_buffer.push_tx(dest, text)
-        self.notify(f"→ {dest}: {text}")
+        sink = sinks[0]
+
+        def _send() -> None:
+            # send_message blocks on the socket; keep it off the UI thread.
+            # It records the message in the buffer itself, with its msgno.
+            msgno = sink.send_message(dest, text)
+            if msgno is None:
+                self.call_from_thread(
+                    self.notify,
+                    f"Not sent to {dest}: APRS-IS not connected or send failed",
+                    severity="error",
+                )
+            else:
+                self.call_from_thread(self.notify, f"→ {dest}: {text}")
+
+        threading.Thread(target=_send, daemon=True).start()
 
     def _cmd_info(self) -> None:
         i = self._last_info
