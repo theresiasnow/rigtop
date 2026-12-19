@@ -5,6 +5,8 @@
 interval = 2.0        # poll interval in seconds
 once = false           # set true to read once and exit
 meters = true          # show rig meter values (ALC, SWR, power, etc.)
+mouse = true           # false: leave the mouse to the terminal so you can select/copy text
+                       # natively (TUI buttons then need the keyboard); also --no-mouse
 log_level = "WARNING" # DEBUG, INFO, WARNING, ERROR (also controls rigctld -v)
 
 # --- Rig (rigctld) — always used for GPS, frequency, mode, meters ---

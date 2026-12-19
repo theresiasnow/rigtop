@@ -87,6 +87,13 @@ class TestLoadConfig:
         assert cfg.meters is False
         assert cfg.log_level == LogLevel.DEBUG
 
+    def test_mouse_defaults_on_and_can_be_disabled(self, tmp_path):
+        f = tmp_path / "rigtop.toml"
+        f.write_text("", encoding="utf-8")
+        assert load_config(f).mouse is True
+        f.write_text("[general]\nmouse = false\n", encoding="utf-8")
+        assert load_config(f).mouse is False
+
     def test_single_rig_section(self, tmp_path):
         f = tmp_path / "rigtop.toml"
         f.write_text(textwrap.dedent("""\
@@ -312,3 +319,14 @@ class TestValidation:
     def test_rigctld_invalid_baud(self):
         with pytest.raises(Exception):
             RigctldConfig(baud_rate=99999)
+
+
+class TestNoMouseFlag:
+    def test_flag_disables_mouse_capture(self):
+        from rigtop.cli import _apply_cli_overrides, build_parser
+
+        parser = build_parser()
+        cfg, _ = _apply_cli_overrides(Config(), parser.parse_args(["--no-mouse"]))
+        assert cfg.mouse is False
+        cfg, _ = _apply_cli_overrides(Config(), parser.parse_args([]))
+        assert cfg.mouse is True
