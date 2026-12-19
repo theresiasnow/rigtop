@@ -426,10 +426,8 @@ class AprsIsSink(PositionSink):
 
     def close(self) -> None:
         self._stop_event.set()
-        if self._keepalive_thread:
-            self._keepalive_thread.join(timeout=5)
-        if self._receiver_thread:
-            self._receiver_thread.join(timeout=5)
+        # Close the socket first: the receiver blocks in recv() and only wakes when the
+        # socket is closed (or its 30 s timeout), so joining it before would stall exit.
         with self._lock:
             if self._sock:
                 try:
@@ -438,6 +436,10 @@ class AprsIsSink(PositionSink):
                     pass
                 self._sock = None
             self._connected = False
+        if self._keepalive_thread:
+            self._keepalive_thread.join(timeout=3)
+        if self._receiver_thread:
+            self._receiver_thread.join(timeout=3)
 
     def connections(self) -> list[dict[str, Any]]:
         with self._lock:

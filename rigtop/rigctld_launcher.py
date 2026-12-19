@@ -149,10 +149,11 @@ class RigctldLauncher:
         logger.info("Stopping rigctld (pid {})", self._proc.pid)
         self._proc.terminate()
         try:
-            self._proc.wait(timeout=5)
+            self._proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
             logger.warning("rigctld did not exit, killing")
             self._proc.kill()
+            self._proc.wait()  # reap it so no zombie or open handle outlives rigtop
         self._proc = None
 
     def _read_stderr(self) -> None:
