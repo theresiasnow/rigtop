@@ -1,3 +1,9 @@
+## v0.11.0 (2026-12-19)
+
+### Feat
+
+- **aprstop**: show the aprstop inbox in the Messages panel (read-only) (#41)
+
 ## v0.10.3 (2026-12-19)
 
 ### Fix
