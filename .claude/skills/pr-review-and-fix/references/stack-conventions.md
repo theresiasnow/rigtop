@@ -21,7 +21,11 @@
   - `TxWatchdog` is defined in `rigtop/watchdog.py`; sinks import it from `rigtop.watchdog`,
     never from `rigtop.app` (cycle hazard). `rigtop/app.py` re-exports it for existing callers
     (`tests/test_app.py`). `resolve_position`, `collect_meters` live in `rigtop/app.py`;
-  - multiple rigs: `[[rig]]` + `[rig.rigctld]`, `cfg.select_rig(name)`.
+  - multiple rigs: `[[rig]]` + `[rig.rigctld]`, `cfg.select_rig(name)`;
+  - service-backed panels (the `[aprsd]` client) are explicitly configured, off by default, never
+    block the UI thread, and show an unavailable state when the service is down; no plugin
+    framework, dynamic import or new daemon (see radio-ops
+    [PLUGINS.md](https://github.com/theresiasnow/radio-ops/blob/main/PLUGINS.md)).
 - **Radio safety:** never add code that transmits (PTT, beacons) without an explicit opt-in;
   never report PTT released/RX unless it was read back as RX; do not add blocking I/O to the
   Textual UI thread; one command in flight on the `RigctldSource` socket.
