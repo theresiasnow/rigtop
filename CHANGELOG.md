@@ -1,3 +1,9 @@
+## v0.10.3 (2026-12-19)
+
+### Fix
+
+- **aprs**: make outgoing messaging truthful and thread-safe (#40)
+
 ## v0.10.2 (2026-12-19)
 
 ### Fix
