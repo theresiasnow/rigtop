@@ -432,7 +432,20 @@ def _shutdown(res: AppResources) -> None:
 # ---------------------------------------------------------------------------
 
 
+def force_utf8_output() -> None:
+    """Write UTF-8 to stdout/stderr whatever the console or redirect says.
+
+    On Windows a redirected stdout defaults to cp1252, and the banner's check mark
+    then raises UnicodeEncodeError. Unencodable characters are replaced, never fatal.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> None:
+    force_utf8_output()
     parser = build_parser()
     args = parser.parse_args()
 
