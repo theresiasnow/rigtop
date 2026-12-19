@@ -89,6 +89,9 @@ class AprsIsSink(PositionSink):
         # a previous run's message must not match a new one.
         self._msg_seq = random.randrange(1, 100000)
         self._msg_lock = threading.Lock()  # guards _msg_seq and _pending_acks
+        # False while an external service (aprsd) owns messaging: this sink then
+        # never acknowledges, sends or retries a message (beacons are separate).
+        self._messaging_enabled = True
         self._pending_acks: dict[str, tuple[str, str, int, float]] = {}
         # {msgno: (dest, text, retries_left, next_retry_time)}
         self._retry_interval = 30.0
@@ -238,8 +241,16 @@ class AprsIsSink(PositionSink):
         if msgno:
             self._send_ack(sender, msgno)
 
+    def disable_messaging(self) -> None:
+        """Stop acknowledging, sending and retrying messages (an external service owns them)."""
+        self._messaging_enabled = False
+        with self._msg_lock:
+            self._pending_acks.clear()
+
     def _send_ack(self, dest: str, msgno: str) -> None:
         """Send an ack packet for a received message."""
+        if not self._messaging_enabled:
+            return
         dest_padded = f"{dest:<9}"
         packet = f"{self._callsign}>APRS,TCPIP*::{dest_padded}:ack{msgno}\r\n"
         with self._lock:
@@ -257,6 +268,9 @@ class AprsIsSink(PositionSink):
 
         Blocks on the socket, so call it from a worker thread, not the UI thread.
         """
+        if not self._messaging_enabled:
+            logger.warning("APRS msg not sent: messaging is owned by aprsd")
+            return None
         with self._lock:
             sock = self._sock
             connected = self._connected
@@ -298,6 +312,8 @@ class AprsIsSink(PositionSink):
 
     def _retry_pending(self) -> None:
         """Resend unacknowledged messages (called from keepalive loop)."""
+        if not self._messaging_enabled:
+            return
         now = time.monotonic()
         with self._msg_lock:
             snapshot = list(self._pending_acks.items())
