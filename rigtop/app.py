@@ -6,6 +6,7 @@ import datetime
 import sys
 import threading
 import time
+from collections.abc import Callable
 
 from loguru import logger
 
@@ -27,57 +28,139 @@ def _is_tui(sink: PositionSink) -> bool:
 
 
 class TxWatchdog:
-    """Tracks TX duration and trips PTT off when the timeout is exceeded."""
+    """Forces PTT off after a sustained TX and verifies that the release took effect.
 
-    def __init__(self, cfg: WatchdogConfig | None) -> None:
+    Shared by the console loop and the TUI poll worker.  It is driven only by *raw* PTT
+    observations (never by display-hold state) and a monotonic clock.
+
+    States: ``RX`` (PTT read back as off), ``TX`` (read back as on) and ``UNKNOWN``
+    (no usable reading, e.g. comms lost).  An UNKNOWN reading while a TX was in
+    progress does not reset the timer — the radio is assumed to still be transmitting.
+
+    A release is only reported as done (``tripped``) when ``get_ptt()`` reads back RX
+    afterwards.  Otherwise ``release_failed`` is set and the release is retried on
+    every update; the rig's own TX time-out remains the independent last safeguard.
+
+    ``update()`` mutates *extras* when given: ``wd_tripped``, ``wd_release_failed``,
+    ``wd_event`` (``"released"``/``"release_failed"`` on the update where that outcome is
+    first reported, else ``None``) and, on a verified release, ``ptt = False``.
+    """
+
+    RX = "RX"
+    TX = "TX"
+    UNKNOWN = "UNKNOWN"
+
+    def __init__(self, cfg: WatchdogConfig | None, clock: Callable[[], float] | None = None):
         self._cfg = cfg
+        self._clock = clock or (lambda: time.monotonic())
         self._tx_start: float | None = None
-        self._tripped: bool = False
-        self._prev_ptt: bool = False
+        self._tripped = False
+        self._release_failed = False
+        self._failure_reported = False
+        self._state = self.UNKNOWN
 
     @property
     def tripped(self) -> bool:
+        """True while a forced release has been verified (until PTT is seen off)."""
         return self._tripped
 
-    def update(self, ptt: bool | None, rig: RigctldSource, extras: dict, tui_sink) -> None:
-        """Update watchdog state; force PTT off and mutate *extras* if tripped."""
-        ptt_bool = bool(ptt)
+    @property
+    def release_failed(self) -> bool:
+        """True while the radio is past the TX limit and PTT release is unconfirmed."""
+        return self._release_failed
 
-        # Edge detection
-        if ptt_bool and not self._prev_ptt:
-            self._tx_start = time.monotonic()
-            logger.info("TX started")
-        elif not ptt_bool and self._prev_ptt:
-            if self._tx_start is not None:
-                tx_dur = time.monotonic() - self._tx_start
-                logger.info("TX ended after {:.1f}s", tx_dur)
-            else:
-                logger.info("TX ended")
-            if self._tripped:
+    @property
+    def state(self) -> str:
+        return self._state
+
+    def _try_release(self, rig: RigctldSource | None) -> bool:
+        """Request RX and confirm by reading PTT back.  Never raises on I/O errors."""
+        if rig is None:
+            return False
+        try:
+            rig.set_ptt(False)
+        except OSError as e:
+            logger.error("PTT release request failed: {}", e)
+        try:
+            return rig.get_ptt() is False
+        except OSError as e:
+            logger.error("PTT release could not be verified: {}", e)
+            return False
+
+    def update(
+        self,
+        ptt: bool | None,
+        rig: RigctldSource | None,
+        extras: dict | None = None,
+        tui_sink=None,
+    ) -> None:
+        """Feed one raw PTT observation (True=TX, False=RX, None=unknown)."""
+        now = self._clock()
+        event: str | None = None
+
+        if ptt is False:
+            if self._state == self.TX and self._tx_start is not None:
+                logger.info("TX ended after {:.1f}s", now - self._tx_start)
+            if self._tripped or self._release_failed:
                 logger.info("TX watchdog reset — radio back to RX")
+            self._state = self.RX
             self._tx_start = None
             self._tripped = False
-        self._prev_ptt = ptt_bool
-
-        if self._cfg is None or ptt is None:
-            return
-
-        if ptt_bool:
+            self._release_failed = False
+            self._failure_reported = False
+        elif ptt is True:
+            if self._state != self.TX and self._tx_start is None:
+                logger.info("TX started")
+            self._state = self.TX
             if self._tx_start is None:
-                self._tx_start = time.monotonic()
-            tx_dur = time.monotonic() - self._tx_start
-            if not self._tripped and tx_dur >= self._cfg.tx_timeout:
-                self._tripped = True
-                logger.critical(
-                    "TX WATCHDOG: transmitting for {:.0f}s (limit {}s) — forcing PTT off",
-                    tx_dur,
-                    self._cfg.tx_timeout,
-                )
-                rig.set_ptt(False)
+                self._tx_start = now
+        else:
+            if self._state == self.TX or self._tx_start is not None:
+                logger.warning("PTT state unknown during TX — assuming still transmitting")
+            self._state = self.UNKNOWN
+
+        # Only guard a TX we have actually seen; UNKNOWN keeps that clock running.
+        guard = ptt is True or (ptt is None and not self._tripped)
+        if self._cfg is not None and self._tx_start is not None and guard:
+            tx_dur = now - self._tx_start
+            if tx_dur >= self._cfg.tx_timeout:
+                event = self._trip(rig, tx_dur, extras, tui_sink)
+
+        if extras is not None:
+            extras["wd_tripped"] = self._tripped
+            extras["wd_release_failed"] = self._release_failed
+            extras["wd_event"] = event
+
+    def _trip(self, rig, tx_dur: float, extras: dict | None, tui_sink) -> str | None:
+        assert self._cfg is not None
+        if self._release_failed or self._tripped:
+            # Re-attempt: either the last release failed, or the rig is keyed again.
+            self._tripped = False
+        logger.critical(
+            "TX WATCHDOG: transmitting for {:.0f}s (limit {}s) — forcing PTT off",
+            tx_dur,
+            self._cfg.tx_timeout,
+        )
+        if self._try_release(rig):
+            self._tripped = True
+            self._release_failed = False
+            self._failure_reported = False
+            self._state = self.RX
+            # _tx_start is kept so a rig that re-keys is released again immediately.
+            if extras is not None:
                 extras["ptt"] = False
-                extras["wd_tripped"] = True
-                if tui_sink is not None:
-                    tui_sink.show_watchdog_alert(tx_dur, self._cfg.tx_timeout)
+            logger.info("PTT release verified — radio is in RX")
+            if tui_sink is not None:
+                tui_sink.show_watchdog_alert(tx_dur, self._cfg.tx_timeout)
+            return "released"
+        self._release_failed = True
+        logger.critical("PTT release NOT confirmed — radio may still be transmitting")
+        if self._failure_reported:
+            return None
+        self._failure_reported = True
+        if tui_sink is not None:
+            tui_sink.show_watchdog_alert(tx_dur, self._cfg.tx_timeout)
+        return "release_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +317,17 @@ def _key_listener(stop: threading.Event, tui_sink=None) -> None:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
+def _report_watchdog(wd_extras: dict, has_tui: bool) -> None:
+    """Console notice for a watchdog outcome (the TUI raises its own alert)."""
+    event = wd_extras.get("wd_event")
+    if has_tui or event is None:
+        return
+    if event == "released":
+        print("!! TX WATCHDOG: PTT forced OFF (radio confirmed in RX)")
+    else:
+        print("!! TX WATCHDOG: PTT release NOT confirmed — radio may still be transmitting!")
+
+
 # ---------------------------------------------------------------------------
 # Main polling loop
 # ---------------------------------------------------------------------------
@@ -274,6 +368,18 @@ def run(
 
     while True:
         try:
+            # Watchdog first and independent of GPS: it must see every poll.
+            wd_extras: dict = {}
+            try:
+                raw_ptt = rig.get_ptt()
+            except OSError:
+                wd.update(None, rig, wd_extras, tui_sink)  # comms lost during TX?
+                _report_watchdog(wd_extras, has_tui)
+                raise
+            wd_extras["ptt"] = raw_ptt
+            wd.update(raw_ptt, rig, wd_extras, tui_sink)
+            _report_watchdog(wd_extras, has_tui)
+
             pos, gps_src = resolve_position(rig, gps_fallback, static_pos)
             now_str = datetime.datetime.now().strftime("%H:%M:%S")
 
@@ -286,11 +392,11 @@ def run(
                     "freq": rig.get_frequency(),
                     "mode": mode,
                     "passband": passband,
-                    "ptt": rig.get_ptt(),
+                    "ptt": wd_extras["ptt"],
+                    "wd_tripped": wd_extras["wd_tripped"],
+                    "wd_release_failed": wd_extras["wd_release_failed"],
                     "location": _zone_lookup(pos.lat, pos.lon),
                 }
-
-                wd.update(extras["ptt"], rig, extras, tui_sink)
 
                 if meters:
                     extras["meters"] = collect_meters(rig)

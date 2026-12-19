@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import socket
+import threading
+import time
 
 import psutil
 from loguru import logger
@@ -39,56 +41,140 @@ class RigctldSource(GpsSource):
         self.port = port
         self.timeout = timeout
         self._sock: socket.socket | None = None
+        # One command in flight at a time: the poll worker and UI callbacks share
+        # this socket, and interleaved request/reply pairs would be mismatched.
+        self._lock = threading.RLock()
+        # True once connect() succeeded and until close(); a dropped (desynced)
+        # socket is transparently re-opened by the next command.
+        self._want_connected = False
+
+    def _open(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        try:
+            sock.connect((self.host, self.port))
+        except OSError:
+            sock.close()
+            raise
+        self._sock = sock
+
+    def _drop(self) -> None:
+        """Discard the socket without disabling auto-reconnect (stream may be desynced)."""
+        sock, self._sock = self._sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def connect(self) -> None:
         logger.info("Connecting to rigctld at {}:{}", self.host, self.port)
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.settimeout(self.timeout)
-        self._sock.connect((self.host, self.port))
+        with self._lock:
+            self._drop()
+            self._open()
+            self._want_connected = True
         logger.info("Connected to rigctld")
 
     def close(self) -> None:
-        if self._sock:
-            self._sock.close()
-            self._sock = None
+        with self._lock:
+            self._want_connected = False
+            self._drop()
 
     def reconnect(self) -> None:
         """Close and re-establish the TCP connection to rigctld."""
-        self.close()
         logger.info("Reconnecting to rigctld at {}:{}…", self.host, self.port)
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._sock.settimeout(self.timeout)
-        self._sock.connect((self.host, self.port))
+        with self._lock:
+            self._drop()
+            self._open()
+            self._want_connected = True
         logger.info("Reconnected")
 
-    def _send_command(self, cmd: str) -> str:
-        if not self._sock:
-            raise ConnectionError("Not connected to rigctld")
-        logger.debug("TX: {}", cmd)
-        try:
-            self._sock.sendall((cmd + "\n").encode())
-        except OSError:
-            self.reconnect()
-            self._sock.sendall((cmd + "\n").encode())  # type: ignore[union-attr]
-        response = b""
-        while True:
+    @staticmethod
+    def _reply_complete(buf: bytes, extended: bool) -> bool:
+        """True once *buf* holds a whole reply.
+
+        Extended-protocol replies (``+`` prefix) span several lines and end with a
+        ``RPRT <n>`` line; plain replies are a single newline-terminated line.
+        """
+        if not buf.endswith(b"\n"):
+            return False
+        if not extended:
+            return True
+        last = buf.rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
+        return last.startswith(b"RPRT ")
+
+    def _send_command(self, cmd: str, *, extended: bool = True) -> str:
+        """Send *cmd* and return the complete reply.
+
+        Serialized across threads.  Raises ``ConnectionError`` if the link is down or
+        closes mid-reply and ``TimeoutError`` if the reply is not complete within
+        ``self.timeout``; in both cases the socket is dropped so a late reply can never
+        be read as the answer to the next command.
+        """
+        with self._lock:
+            if self._sock is None:
+                if not self._want_connected:
+                    raise ConnectionError("Not connected to rigctld")
+                self._open()
+            sock = self._sock
+            assert sock is not None
+            logger.debug("TX: {}", cmd)
+            payload = (cmd + "\n").encode()
             try:
-                chunk = self._sock.recv(4096)
+                sock.sendall(payload)
+            except OSError:
+                # Nothing was delivered on a dead socket; re-open and retry once.
+                self._drop()
+                self._open()
+                sock = self._sock
+                assert sock is not None
+                sock.sendall(payload)
+
+            deadline = time.monotonic() + self.timeout
+            buf = b""
+            while not self._reply_complete(buf, extended):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._drop()
+                    logger.warning("rigctld reply timed out for {!r}", cmd)
+                    raise TimeoutError(f"rigctld did not complete reply to {cmd!r}")
+                sock.settimeout(remaining)
+                try:
+                    chunk = sock.recv(4096)
+                except TimeoutError:
+                    continue  # loop re-checks the deadline and raises
+                except OSError as e:
+                    self._drop()
+                    logger.warning("rigctld connection lost during recv: {}", e)
+                    raise ConnectionError(f"rigctld connection lost: {e}") from e
                 if not chunk:
-                    break
-                response += chunk
-                if response.endswith(b"\n"):
-                    break
-            except TimeoutError:
-                logger.debug("RX: (timeout)")
-                break
-            except (ConnectionResetError, ConnectionAbortedError, OSError) as e:
-                logger.warning("rigctld connection lost during recv: {}", e)
-                self._sock = None
-                return ""
-        decoded = response.decode().strip()
-        logger.debug("RX: {}", decoded)
-        return decoded
+                    self._drop()
+                    logger.warning("rigctld closed the connection mid-reply")
+                    raise ConnectionError("rigctld closed the connection")
+                buf += chunk
+            decoded = buf.decode(errors="replace").strip()
+            logger.debug("RX: {}", decoded)
+            return decoded
+
+    @staticmethod
+    def _rprt(resp: str) -> int | None:
+        """Return the RPRT status code from an extended reply, or None if absent."""
+        for line in reversed(resp.splitlines()):
+            line = line.strip()
+            if line.startswith("RPRT "):
+                try:
+                    return int(line[5:])
+                except ValueError:
+                    return None
+        return None
+
+    def _command_ok(self, cmd: str) -> bool:
+        """Run a set-style command; True only on ``RPRT 0``.  Never raises on I/O errors."""
+        try:
+            return self._rprt(self._send_command(cmd)) == 0
+        except OSError as e:
+            logger.warning("rigctld command {!r} failed: {}", cmd, e)
+            return False
 
     def get_position(self) -> Position | None:
         resp = self._send_command("+\\get_position")
@@ -223,23 +309,19 @@ class RigctldSource(GpsSource):
 
     def set_level(self, level: str, value: float) -> bool:
         """Set a rig level (e.g. 'AF', 'RF', 'SQL', 'ATT'). Returns True on success."""
-        resp = self._send_command(f"+L {level} {value}")
-        return "RPRT 0" in resp
+        return self._command_ok(f"+L {level} {value}")
 
     def set_mode(self, mode: str, passband: int = 0) -> bool:
         """Set rig mode (e.g. FM, USB, LSB, CW). Returns True on success."""
-        resp = self._send_command(f"+M {mode} {passband}")
-        return "RPRT 0" in resp
+        return self._command_ok(f"+M {mode} {passband}")
 
     def set_freq(self, freq_hz: int) -> bool:
         """Set rig frequency in Hz. Returns True on success."""
-        resp = self._send_command(f"+F {freq_hz}")
-        return "RPRT 0" in resp
+        return self._command_ok(f"+F {freq_hz}")
 
     def set_ptt(self, on: bool) -> bool:
         """Set PTT state. *on*=True → TX, *on*=False → RX. Returns True on success."""
-        resp = self._send_command(f"+T {1 if on else 0}")
-        return "RPRT 0" in resp
+        return self._command_ok(f"+T {1 if on else 0}")
 
     def get_func(self, func: str) -> bool | None:
         """Read a rig function (e.g. 'NB', 'NR'). Returns True/False/None on error."""
@@ -256,8 +338,7 @@ class RigctldSource(GpsSource):
 
     def set_func(self, func: str, on: bool) -> bool:
         """Set a rig function on or off (e.g. 'NB', 'NR'). Returns True on success."""
-        resp = self._send_command(f"+U {func} {1 if on else 0}")
-        return "RPRT 0" in resp
+        return self._command_ok(f"+U {func} {1 if on else 0}")
 
     def _connected_clients(self) -> list[str] | None:
         """Return process names of external clients connected to the rigctld port."""

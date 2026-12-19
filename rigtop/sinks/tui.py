@@ -525,6 +525,12 @@ class RigCommandPanel(Widget):
 
     @on(Button.Pressed)
     def _handle_button(self, event: Button.Pressed) -> None:
+        try:
+            self._dispatch_button(event)
+        except OSError as e:  # ConnectionError / TimeoutError from rigctld
+            self.notify(f"rigctld: {e}", title="Rig error", severity="error")
+
+    def _dispatch_button(self, event: Button.Pressed) -> None:
         btn_id = str(event.button.id)
         step_map = {
             "step-m10k": -10_000,
@@ -791,6 +797,8 @@ class RigPanel(Static):
             txt.append(" ● TX\n", style="bold red blink")
         elif wd_tripped:
             txt.append(" ⚠ WATCHDOG\n", style="bold yellow blink")
+        elif ptt is None:
+            txt.append(" ? PTT unknown\n", style="bold yellow")
         else:
             txt.append(" ○ RX\n", style="dim green")
         txt.append("\n")
@@ -1345,8 +1353,12 @@ class RigtopApp(App[None]):
 
         # Poll state
         self._start_time = _time.monotonic()
-        self._tx_start: float | None = None
-        self._prev_ptt: bool = False
+        # Watchdog runs on the poll thread from raw PTT reads; the display hold below
+        # is cosmetic and never feeds it.
+        from rigtop.app import TxWatchdog  # local import: rigtop.app imports rigtop.sinks
+
+        self._wd = TxWatchdog(watchdog)
+        self._wd_release_failed: bool = False
         self._tx_hold_until: float = 0.0
         self._tx_hold_meters: dict[str, float] = {}
         self._gps_reconnect_after: float = 0.0  # monotonic timestamp for next reconnect attempt
@@ -1458,7 +1470,9 @@ class RigtopApp(App[None]):
             cfg = (self._dw_launcher.active_config or "") if self._dw_launcher else ""
             profile = cfg.replace("direwolf-", "").replace(".conf", "").upper()
             badges.append(f"Mode: {profile}" if profile else "DW")
-        if self._wd_tripped:
+        if self._wd_release_failed:
+            badges.append("⚠ PTT RELEASE FAILED")
+        elif self._wd_tripped:
             badges.append("⚠ WATCHDOG")
         self.sub_title = "  ".join(badges)
 
@@ -1515,6 +1529,18 @@ class RigtopApp(App[None]):
 
     def _do_poll(self) -> dict:
         rig = self._rig
+        wd_data: dict = {}
+        # PTT first: the watchdog must see every poll, even if later reads fail.
+        try:
+            raw_ptt = rig.get_ptt()
+        except OSError:
+            # Comms lost: keep the TX clock running (and try to release) while
+            # the poll loop reports the error.
+            self._wd.update(None, rig, wd_data, None)
+            self.call_from_thread(self._apply_wd_state, wd_data)
+            raise
+        wd_data["ptt"] = raw_ptt
+        self._wd.update(raw_ptt, rig, wd_data, None)
         pos = rig.get_position()
         gps_src = "rig"
         if pos is None and self._gps_fallback:
@@ -1545,7 +1571,7 @@ class RigtopApp(App[None]):
         result["freq"] = rig.get_frequency()
         result["mode"] = mode
         result["passband"] = passband
-        result["ptt"] = rig.get_ptt()
+        result.update(wd_data)
 
         if self._meters_enabled:
             m: dict[str, float] = {}
@@ -1570,6 +1596,31 @@ class RigtopApp(App[None]):
 
         return result
 
+    def _apply_wd_state(self, data: dict) -> None:
+        """Reflect watchdog flags from a poll result and raise alerts (UI thread)."""
+        tripped = bool(data.get("wd_tripped"))
+        failed = bool(data.get("wd_release_failed"))
+        changed = tripped != self._wd_tripped or failed != self._wd_release_failed
+        self._wd_tripped = tripped
+        self._wd_release_failed = failed
+        if changed:
+            self._update_title()
+        event = data.get("wd_event")
+        if event == "released":
+            self.notify(
+                "TX watchdog — PTT forced OFF (radio confirmed in RX)",
+                title="⚠ Watchdog",
+                severity="error",
+            )
+        elif event == "release_failed":
+            self.notify(
+                "TX watchdog — PTT release NOT confirmed, radio may still be transmitting. "
+                "Retrying; check the radio.",
+                title="⚠ Watchdog",
+                severity="error",
+                timeout=30,
+            )
+
     def _apply_data(self, data: dict) -> None:
         pos: Position | None = data.get("pos")
         grid: str = data.get("grid", "")
@@ -1582,7 +1633,12 @@ class RigtopApp(App[None]):
         source_label: str = data.get("source_label", "")
         location: dict | None = data.get("location")
 
-        # TX hold
+        # Watchdog state/alerts (the watchdog itself ran on the poll thread)
+        self._apply_wd_state(data)
+        if data.get("wd_event") == "released":
+            self._tx_hold_until = 0.0  # PTT verified off: don't paint the hold as TX
+
+        # TX hold (display only)
         mono = _time.monotonic()
         if ptt is True:
             self._tx_hold_meters = dict(meters)
@@ -1590,26 +1646,6 @@ class RigtopApp(App[None]):
         elif ptt is False and mono < self._tx_hold_until:
             ptt = True
             meters = self._tx_hold_meters
-
-        # Watchdog
-        if ptt:
-            if self._tx_start is None:
-                self._tx_start = mono
-            tx_dur = mono - self._tx_start
-            if not self._wd_tripped and self._watchdog and tx_dur >= self._watchdog.tx_timeout:
-                self._wd_tripped = True
-                self._update_title()
-                logger.critical("TX WATCHDOG fired after {:.0f}s", tx_dur)
-                self._rig.set_ptt(False)
-                self.notify("TX watchdog — PTT forced OFF", title="⚠ Watchdog", severity="error")
-        else:
-            if self._prev_ptt and self._tx_start is not None:
-                logger.info("TX ended after {:.1f}s", mono - self._tx_start)
-            self._tx_start = None
-            if ptt is False and self._wd_tripped:
-                self._wd_tripped = False
-                self._update_title()
-        self._prev_ptt = bool(ptt)
 
         # Snapshot for :info
         self._last_info = {
@@ -1745,7 +1781,10 @@ class RigtopApp(App[None]):
         }
         fn = dispatch.get(cmd)
         if fn:
-            fn(args)
+            try:
+                fn(args)
+            except OSError as e:  # ConnectionError / TimeoutError from rigctld
+                self.notify(f"rigctld: {e}", title="Rig error", severity="error")
         else:
             self.notify(f"Unknown command: {cmd}", severity="warning")
 
