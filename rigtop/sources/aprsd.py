@@ -19,7 +19,9 @@ from rigtop.sources.sse import SseEvent, StreamReader, ascii_int, iter_sse, open
 _LIMIT = 50
 _API_MAJOR = "1"  # the only API version this client speaks
 _NEEDED = "messages"  # capability the inbox cannot work without
-_MAX_BACKOFF = 60.0  # seconds; the retry delay never grows past this
+MAX_BACKOFF = 60.0  # seconds; the retry delay never grows past this
+MAX_BODY = 256 * 1024  # bytes of any aprsd reply that are ever read
+_MAX_EXPONENT = 16  # backoff stops doubling here: 2**5000 would overflow a float
 _INFO_TIMEOUT = 3.0
 _EVENTS = "events"  # capability that enables the event stream; without it the inbox polls
 _STREAM_TIMEOUT = 45.0  # aprsd sends a keepalive every 15 s: three missed means a dead stream
@@ -60,21 +62,140 @@ def _status_error(code: int, what: str = "") -> OSError:
     return OSError(f"aprsd {what + ' ' if what else ''}HTTP {code}")
 
 
-def _get_json(url: str, token: str, path: str, timeout: float) -> object:
-    """GET *path* and decode JSON. Raises PermissionError, OSError or ValueError."""
-    req = urllib.request.Request(
-        f"{url.rstrip('/')}{path}",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-    )
+def backoff_delay(interval: float, failures: int, cap: float = MAX_BACKOFF) -> float:
+    """Seconds before the next attempt: *interval*, doubled per failure, never above *cap*
+    (or *interval* itself when that is larger). The exponent is bounded, so any number of
+    failures stays a finite float."""
+    if failures <= 0:
+        return interval
+    return min(interval * 2 ** min(failures, _MAX_EXPONENT), max(cap, interval))
+
+
+class AprsdError(OSError):
+    """A request to aprsd did not give a usable answer (base of the four cases below)."""
+
+
+class AprsdRefused(AprsdError):
+    """aprsd answered with an error status: it saw the request and did not act on it."""
+
+    def __init__(self, status: int, code: str = "", message: str = "", retry_after: str = ""):
+        super().__init__(str(_status_error(status)))
+        self.status = status
+        self.code = code
+        self.message = message
+        self.retry_after = retry_after
+
+
+class AprsdAuthError(AprsdRefused, PermissionError):
+    """401/403: the token was rejected."""
+
+
+class AprsdUnreachable(AprsdError):
+    """The request never reached aprsd (refused, no route, bad URL): nothing was sent."""
+
+    def __init__(self, reason: object) -> None:
+        super().__init__(f"aprsd unreachable: {reason}")
+        self.reason = reason
+
+
+class AprsdUncertain(AprsdError):
+    """The request may have reached aprsd but the outcome is unknown: a timeout, a lost
+    connection or a broken reply. A caller must not claim "not sent"/"not changed"."""
+
+    def __init__(self, text: str, *, timed_out: bool = False) -> None:
+        super().__init__(text)
+        self.timed_out = timed_out
+
+
+class AprsdBodyError(ValueError):
+    """aprsd answered 2xx but the body is not JSON we can read (or is too large)."""
+
+
+def _json_error(raw: bytes) -> tuple[str, str]:
+    """(code, message) from an aprsd `{"error": {...}}` body, ("", "") if unreadable."""
+    try:
+        err = json.loads(raw).get("error", {})
+        return str(err.get("code", "")), str(err.get("message", ""))
+    except ValueError, AttributeError, RecursionError:
+        return "", ""
+
+
+def _read_capped(resp) -> bytes:
+    """Read at most MAX_BODY bytes; a longer body is an AprsdBodyError, a short one (fewer
+    bytes than Content-Length promised) is a broken reply."""
+    raw = resp.read(MAX_BODY + 1)
+    if len(raw) > MAX_BODY:
+        raise AprsdBodyError("aprsd reply is too large")
+    promised = resp.headers.get("Content-Length", "")
+    if promised.isascii() and promised.isdigit() and len(raw) < int(promised):
+        raise AprsdUncertain("aprsd sent a truncated reply")
+    return raw
+
+
+def request_json(
+    method: str,
+    url: str,
+    token: str,
+    path: str,
+    payload: dict | None = None,
+    timeout: float = 5.0,
+    *,
+    lenient: bool = False,
+) -> object:
+    """The one HTTP request path to aprsd: bearer token, no redirects, bounded reply, JSON.
+
+    Returns the decoded body (None when *lenient* and a 2xx body cannot be read). Raises only
+    AprsdRefused (a PermissionError subclass for 401/403), AprsdUnreachable, AprsdUncertain or
+    AprsdBodyError, so every caller can tell "aprsd did not act" from "unknown" from "bad body".
+    """
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode()
+        headers["Content-Type"] = "application/json"
+    try:
+        req = urllib.request.Request(
+            f"{url.rstrip('/')}{path}", data=data, method=method, headers=headers
+        )
+    except ValueError as e:  # a URL urllib cannot parse: nothing was sent
+        raise AprsdUnreachable(e) from e
     try:
         with _urlopen(req, timeout=timeout) as resp:
-            return json.load(resp)
+            raw = _read_capped(resp)
     except urllib.error.HTTPError as e:
-        raise _status_error(e.code) from e
+        try:
+            code, msg = _json_error(e.read(MAX_BODY))
+        except OSError, http.client.HTTPException:
+            code, msg = "", ""
+        cls = AprsdAuthError if e.code in (401, 403) else AprsdRefused
+        raise cls(e.code, code, msg, e.headers.get("Retry-After", "")) from e
     except urllib.error.URLError as e:
-        raise OSError(f"aprsd unreachable: {e.reason}") from e
-    except http.client.HTTPException as e:  # truncated or malformed reply
-        raise OSError(f"aprsd sent a broken reply ({type(e).__name__})") from e
+        if isinstance(e.reason, ConnectionResetError | ConnectionAbortedError | BrokenPipeError):
+            raise AprsdUncertain(f"aprsd connection lost ({e.reason})") from e
+        raise AprsdUnreachable(e.reason) from e
+    except TimeoutError as e:
+        raise AprsdUncertain("aprsd did not answer in time", timed_out=True) from e
+    except http.client.HTTPException as e:  # bad status line, truncated or malformed reply
+        raise AprsdUncertain(f"aprsd sent a broken reply ({type(e).__name__})") from e
+    except AprsdBodyError:  # too large to read
+        if lenient:
+            return None
+        raise
+    except AprsdError:  # already one of ours (a truncated reply)
+        raise
+    except OSError as e:
+        raise AprsdUncertain(f"aprsd connection lost ({e})") from e
+    try:
+        return json.loads(raw)
+    except ValueError, RecursionError:
+        if lenient:
+            return None
+        raise AprsdBodyError("aprsd reply is not valid JSON") from None
+
+
+def get_json(url: str, token: str, path: str, timeout: float) -> object:
+    """GET *path* and decode JSON. Raises PermissionError, OSError or ValueError."""
+    return request_json("GET", url, token, path, timeout=timeout)
 
 
 def _rev(m: dict) -> int:
@@ -84,13 +205,15 @@ def _rev(m: dict) -> int:
         return 0
 
 
-def fetch_info(url: str, token: str, timeout: float = _INFO_TIMEOUT) -> ApiInfo:
+def fetch_info(
+    url: str, token: str, timeout: float = _INFO_TIMEOUT, needed: str | None = _NEEDED
+) -> ApiInfo:
     """GET /v1 and check it is an API this client can use.
 
-    Raises ApiIncompatibleError for another major version or a missing `messages`
-    capability; OSError, ValueError or TypeError when aprsd cannot be read.
+    Raises ApiIncompatibleError for another major version or a missing *needed*
+    capability (None: any); OSError, ValueError or TypeError when aprsd cannot be read.
     """
-    body = _get_json(url, token, "/v1", timeout)
+    body = get_json(url, token, "/v1", timeout)
     if not isinstance(body, dict):
         raise TypeError("unexpected aprsd response")
     version = body.get("api_version")
@@ -106,8 +229,8 @@ def fetch_info(url: str, token: str, timeout: float = _INFO_TIMEOUT) -> ApiInfo:
         raise ApiIncompatibleError(
             f"aprsd API v{info.api_version} is not supported (rigtop needs v{_API_MAJOR})"
         )
-    if _NEEDED not in info.capabilities:
-        raise ApiIncompatibleError(f"aprsd has no '{_NEEDED}' capability")
+    if needed is not None and needed not in info.capabilities:
+        raise ApiIncompatibleError(f"aprsd has no '{needed}' capability")
     return info
 
 
@@ -116,7 +239,7 @@ def fetch_messages(url: str, token: str, timeout: float = 5.0) -> list[dict]:
 
     (The inbox itself orders by `created`, see AprsdInbox._render, so that snapshots and
     events share one ordering authority.)"""
-    body = _get_json(url, token, f"/v1/messages?limit={_LIMIT}", timeout)
+    body = get_json(url, token, f"/v1/messages?limit={_LIMIT}", timeout)
     msgs = body.get("messages") if isinstance(body, dict) else None
     if not isinstance(msgs, list):
         raise TypeError("unexpected aprsd response")
@@ -129,56 +252,41 @@ class SendResult:
     text: str  # one line for the user
 
 
-def _error_text(e: urllib.error.HTTPError) -> str:
+def _error_text(e: AprsdRefused) -> str:
     """Turn an aprsd error response into one honest line."""
-    code, msg = "", ""
-    try:
-        err = json.load(e).get("error", {})
-        code, msg = str(err.get("code", "")), str(err.get("message", ""))
-    except ValueError, AttributeError, OSError:
-        pass
-    detail = (f"{code}: {msg}" if code and msg else code or msg or f"HTTP {e.code}")[:200]
-    if e.code in (401, 403):
+    code, msg = e.code, e.message
+    detail = (f"{code}: {msg}" if code and msg else code or msg or f"HTTP {e.status}")[:200]
+    if e.status in (401, 403):
         return "Not sent: aprsd rejected the token (check [aprsd] token)"
-    if e.code == 429:
-        retry = e.headers.get("Retry-After")
+    if e.status == 429:
+        retry = e.retry_after
         return f"Not sent: rate limited{f', retry in {retry}s' if retry else ''}"
-    if e.code == 502:
+    if e.status == 502:
         return f"Not sent: transmit failed ({detail})"
     return f"Not sent: {detail}"
 
 
 def send_message(url: str, token: str, dest: str, text: str, timeout: float = 10.0) -> SendResult:
     """POST /v1/messages on the aprs-is route. Never raises; says exactly what happened."""
-    body = json.dumps(
-        {
-            "dest": dest,
-            "text": text,
-            "route": "aprs-is",
-            "client_ref": f"rigtop-{uuid.uuid4().hex[:12]}",
-        }
-    ).encode()
-    req = urllib.request.Request(
-        f"{url.rstrip('/')}/v1/messages",
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
+    payload = {
+        "dest": dest,
+        "text": text,
+        "route": "aprs-is",
+        "client_ref": f"rigtop-{uuid.uuid4().hex[:12]}",
+    }
     try:
-        with _urlopen(req, timeout=timeout):
-            pass
-    except urllib.error.HTTPError as e:
+        request_json("POST", url, token, "/v1/messages", payload, timeout, lenient=True)
+    except AprsdRefused as e:
         return SendResult(False, _error_text(e))
-    except urllib.error.URLError as e:
+    except AprsdUnreachable as e:
         return SendResult(False, f"Not sent: aprsd unreachable ({e.reason})")
-    except TimeoutError:
-        return SendResult(False, "aprsd did not answer in time: the message may have been sent")
-    except OSError as e:
+    except AprsdUncertain as e:
+        if e.timed_out:
+            return SendResult(False, "aprsd did not answer in time: the message may have been sent")
         return SendResult(False, f"aprsd connection lost: the message may have been sent ({e})")
+    except Exception as e:  # nothing from aprsd may take the TUI down
+        logger.warning("aprsd send failed unexpectedly ({})", type(e).__name__)
+        return SendResult(False, "aprsd client error: the message may have been sent")
     return SendResult(True, f"→ {dest}: {text}")
 
 
@@ -186,7 +294,7 @@ class AprsdInbox:
     """Background client that keeps *buffer* in step with aprsd's message list.
 
     Never raises into the UI: every failure becomes a status line under the last good
-    messages (marked stale, with its age), and retries back off up to _MAX_BACKOFF. With the
+    messages (marked stale, with its age), and retries back off up to MAX_BACKOFF. With the
     `events` capability it follows GET /v1/events after each snapshot; a stream that cannot
     be kept up falls back to polling (data stays fresh) and is retried with its own backoff.
     """
@@ -221,14 +329,12 @@ class AprsdInbox:
 
     def next_delay(self) -> float:
         """Seconds to wait before the next poll: the interval, doubled per failure, capped."""
-        if self._failures == 0:
-            return self._interval
-        return min(self._interval * 2**self._failures, max(_MAX_BACKOFF, self._interval))
+        return backoff_delay(self._interval, self._failures)
 
     def _stream_delay(self) -> float:
         """Seconds before the next stream attempt after a stream that never proved stable."""
-        grown = min(self._interval * 2**self._stream_failures, _MAX_BACKOFF)
-        return max(grown, min(self._retry_hint, _MAX_BACKOFF))
+        grown = min(backoff_delay(self._interval, self._stream_failures), MAX_BACKOFF)
+        return max(grown, min(self._retry_hint, MAX_BACKOFF))
 
     def send(self, dest: str, text: str) -> SendResult:
         """Send through aprsd, unless GET /v1 showed it is not an API we speak."""

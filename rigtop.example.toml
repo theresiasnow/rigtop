@@ -140,6 +140,7 @@ port = 11123            # GPS2IP TCP port
 # poll_interval = 3     # seconds. Without the "events" capability: how often the message list
 #                       is polled. With it the panel follows aprsd's event stream instead, and
 #                       this is only the base delay (doubling, capped at 60 s) between retries.
+#                       The GPS source line/picker (F2) polls at this rate too (minimum 2 s).
 
 # --- TX Watchdog ---
 # Force PTT off if the radio transmits continuously for too long.

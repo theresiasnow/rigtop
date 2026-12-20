@@ -348,7 +348,7 @@ class TestBackoffArithmetic:
             inbox._stream_failures = n
             delays.append(inbox._stream_delay())
         assert delays[:3] == [6.0, 12.0, 24.0]
-        assert max(delays) == aprsd_module._MAX_BACKOFF
+        assert max(delays) == aprsd_module.MAX_BACKOFF
         inbox._stream_failures = 1
         inbox._retry_hint = 30.0
         assert inbox._stream_delay() == 30.0
