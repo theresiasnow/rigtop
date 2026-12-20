@@ -1,3 +1,9 @@
+## v0.15.0 (2026-12-20)
+
+### Feat
+
+- **config**: per-rig [rig.direwolf] overlay on the global [direwolf] (#62)
+
 ## v0.14.0 (2026-12-20)
 
 ### Feat
