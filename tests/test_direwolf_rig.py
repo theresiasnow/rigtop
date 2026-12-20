@@ -421,3 +421,34 @@ class TestTuiRefusesAnUnsetProfile:
         lnchr.switch_config.assert_not_called()
         assert app.notify.call_args.kwargs["severity"] == "error"
         assert "packet_config" in app.notify.call_args.args[0]
+
+
+class TestNoCatRigWithItsOwnDirewolf:
+    """The motivating setup: a radio with no CAT behind a Digirig, running Direwolf."""
+
+    def test_launcher_and_client_use_the_rigs_profile_and_no_rigctld_starts(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(cli, "DirewolfLauncher", _Launcher)
+        monkeypatch.setattr(cli, "RigctldLauncher", lambda **kw: pytest.fail("no CAT: no rigctld"))
+        cfg = _load(
+            tmp_path,
+            """\
+            [direwolf]
+            install_path = "c:\\\\dw"
+            aprs_config = "global-aprs.conf"
+            [[rig]]
+            name = "878UVii+"
+            has_cat = false
+            [rig.direwolf]
+            aprs_config = "digirig-aprs.conf"
+            port = 8011
+            """,
+        )
+        launcher, _ = cli._make_dw_launcher(cfg, tmp_path)
+        assert launcher is not None
+        assert _Launcher.seen["source_configs"] == {"aprs": Path("digirig-aprs.conf")}
+        assert _Launcher.seen["strict_profiles"] is True
+        assert cli._start_rigctld(cfg) == (None, None)
+        client = cli._make_dw_client(cfg)
+        assert client is not None and client._port == 8011
