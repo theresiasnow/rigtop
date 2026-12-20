@@ -16,6 +16,15 @@ class Position:
     alt: float | None = None
 
 
+def rig_own_fix(pos: Position | None, gps_src: str) -> Position | None:
+    """*pos* only when it is what the rig itself answered (source label "rig"), else None.
+
+    The one rule for what may be offered to the aprsd rig-fix poster, shared by the console loop
+    and the TUI: a gps2ip fallback, the static position or no source at all is never the rig's.
+    """
+    return pos if gps_src == "rig" else None
+
+
 class GpsSource(ABC):
     """Base class for GPS position sources."""
 

@@ -13,7 +13,7 @@ from loguru import logger
 from rigtop.config import WatchdogConfig
 from rigtop.geo import maidenhead
 from rigtop.sinks import PositionSink
-from rigtop.sources import GpsSource, Position
+from rigtop.sources import GpsSource, Position, rig_own_fix
 from rigtop.sources.rigctld import RigctldSource, optional_read
 from rigtop.watchdog import TxWatchdog
 from rigtop.zones import lookup as _zone_lookup
@@ -264,7 +264,7 @@ def run(
 
             pos, gps_src = resolve_position(rig, gps_fallback, static_pos)
             if on_rig_fix is not None:
-                on_rig_fix(pos if gps_src == "rig" else None)
+                on_rig_fix(rig_own_fix(pos, gps_src))
             now_str = datetime.datetime.now().strftime("%H:%M:%S")
 
             if pos is not None:

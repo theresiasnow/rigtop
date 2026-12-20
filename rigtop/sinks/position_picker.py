@@ -194,6 +194,9 @@ def unavailable_reason(client: AprsdPosition | None) -> str:
 class PositionLine(Static):
     """One line under the station panel: the active own-position source."""
 
+    HEIGHT = 1
+    HEIGHT_WITH_POSTER = 2
+
     class Clicked(Message):
         """The line was clicked: the app opens the picker (a widget cannot await an action)."""
 
@@ -201,6 +204,9 @@ class PositionLine(Static):
         super().__init__("", **kwargs)
         self._client = client
         self._poster = poster  # posts the rig's fix to aprsd (opt-in); its state is one more line
+        # A fixed, known height (never `auto`: a long line must not push StationPanel's rows out
+        # of the 12-row top row): the source line, plus the post-state line with a poster.
+        self.styles.height = self.HEIGHT_WITH_POSTER if poster is not None else self.HEIGHT
 
     def on_mount(self) -> None:
         self.set_interval(1.0, self.refresh_line)

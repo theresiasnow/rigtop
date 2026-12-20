@@ -23,7 +23,7 @@ import rigtop.cli as cli
 from rigtop.config import AprsdConfig, Config
 from rigtop.sinks.position_picker import PositionLine
 from rigtop.sinks.tui import RigtopApp
-from rigtop.sources import Position
+from rigtop.sources import Position, rig_own_fix
 from rigtop.sources.aprsd import MAX_BACKOFF, AprsdRefused
 from rigtop.sources.aprsd_position import AprsdPosition
 from rigtop.sources.aprsd_rigfix import (
@@ -943,29 +943,62 @@ class TestOnlyTheRigsOwnFixIsOffered:
         seen = self._loop(monkeypatch, FakeRig(pos=FIX), fallback=fallback, static=self.STATIC)
         assert seen == [FIX]
 
-    def _tui(self, rig, poster_, *, fallback=None, static=None):
-        app = SimpleNamespace(
-            _rig_fix=poster_,
-            _gps_fallback=fallback,
-            _static_pos=static,
-            _gps_reconnect_after=0.0,
+    def _app(self, rig, poster_, *, fallback=None, static=None):
+        return RigtopApp(
+            rig=rig,
+            sinks=[],
+            meters=False,
+            gps_fallback=fallback,
+            static_pos=static,
+            rig_fix_poster=poster_,
         )
-        return RigtopApp._pick_position(app, rig)
+
+    def _fallback(self):
+        return SimpleNamespace(
+            connected=True, get_position=lambda: self.PHONE, reconnect=lambda timeout: None
+        )
 
     def test_the_tui_offers_the_rig_fix_and_nothing_else(self):
         seen: list = []
         poster_ = SimpleNamespace(offer=seen.append)
-        fallback = SimpleNamespace(
-            connected=True, get_position=lambda: self.PHONE, reconnect=lambda timeout: None
-        )
-        assert self._tui(FakeRig(pos=FIX), poster_)[1] == "rig"
-        assert self._tui(FakeRig(pos=None), poster_, fallback=fallback)[1] == "fallback"
-        assert self._tui(FakeRig(pos=None), poster_, static=self.STATIC)[1] == "static"
-        assert self._tui(None, poster_, static=self.STATIC)[1] == "static"
-        assert seen == [FIX, None, None, None]  # a fallback or static fix never reaches it
+        self._app(FakeRig(pos=FIX), poster_)._do_poll()
+        self._app(FakeRig(pos=None), poster_, fallback=self._fallback())._do_poll()
+        self._app(FakeRig(pos=None), poster_, static=self.STATIC)._do_poll()
+        self._app(None, poster_, static=self.STATIC)._do_poll_no_rig()
+        self._app(None, poster_)._do_poll_no_rig()
+        assert seen == [FIX, None, None, None, None]  # a fallback or static fix never reaches it
+
+    def test_the_tui_rig_wins_over_a_fallback_and_only_the_rig_is_offered(self):
+        seen: list = []
+        poster_ = SimpleNamespace(offer=seen.append)
+        res = self._app(
+            FakeRig(pos=FIX), poster_, fallback=self._fallback(), static=self.STATIC
+        )._do_poll()
+        assert res["gps_src"] == "rig" and seen == [FIX]
+
+    def test_picking_a_position_has_no_side_effects(self):
+        """`_pick_position` only reads: nothing is offered from inside it."""
+        seen: list = []
+        app = self._app(FakeRig(pos=FIX), SimpleNamespace(offer=seen.append))
+        assert app._pick_position(app._rig) == (FIX, "rig")
+        assert app._pick_position(None) == (None, "none")
+        assert seen == []
+
+    def test_the_tui_and_the_console_use_the_same_rule(self, monkeypatch):
+        """One rule for both paths: `rig_own_fix` (only a position labelled "rig")."""
+        assert rig_own_fix(FIX, "rig") is FIX
+        for src in ("fallback", "static", "none"):
+            assert rig_own_fix(FIX, src) is None
+        assert rig_own_fix(None, "rig") is None
+        calls: list = []
+        monkeypatch.setattr(app_module, "rig_own_fix", lambda p, s: calls.append((p, s)))
+        monkeypatch.setattr(app_module, "_key_listener", lambda stop, tui_sink=None: None)
+        app_module.run(FakeRig(pos=FIX), [], once=True, on_rig_fix=lambda pos: None)
+        assert calls == [(FIX, "rig")]
 
     def test_the_tui_without_the_option_offers_nothing(self):
-        assert self._tui(FakeRig(pos=FIX), None)[1] == "rig"  # no poster: no error
+        res = self._app(FakeRig(pos=FIX), None)._do_poll()
+        assert res["gps_src"] == "rig"  # no poster: no error
 
 
 class TestCliWiring:
@@ -1220,6 +1253,62 @@ class TestTuiLine:
         p.offer(FIX)
         p.step()
         assert "aprsd refused: no api-type position source named ic705" in self._line(client, p)
+
+    def _layout(self, client, poster_):
+        import asyncio
+
+        from rigtop.sinks.tui import StationPanel
+
+        async def go():
+            app = RigtopApp(rig=None, sinks=[], aprsd_position=client, rig_fix_poster=poster_)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause(0.2)
+                panel = app.query_one(StationPanel)
+                # the fullest the panel gets: position, zones, country, altitude, beacon
+                panel.render_data(
+                    Position(59.3, 18.0, alt=25.0),
+                    "JO99bc",
+                    "rig",
+                    time.monotonic(),
+                    {"cq": 14, "iaru": 18, "cc": "SE", "country": "Sweden"},
+                    True,
+                )
+                await pilot.pause(0.1)
+                line = app.query_one(PositionLine)
+                return (
+                    line.size.height,
+                    panel.outer_size.height,
+                    panel.get_content_height(panel.size, app.size, panel.size.width),
+                    panel.size.height,
+                    app.query_one("#top-row").size.height,
+                )
+
+        return asyncio.run(go())
+
+    def test_the_line_is_one_row_without_a_poster_and_two_with_one(self, aprsd, clock):
+        client = AprsdPosition(aprsd.url, TOKEN)
+        client.poll_once()
+        p = poster(aprsd, clock)
+        p.offer(FIX)
+        p.step()
+        line, panel, content, avail, top = self._layout(client, p)
+        assert (line, top) == (PositionLine.HEIGHT_WITH_POSTER, 12) == (2, 12)
+        assert panel == 12 - 2  # the station panel gets what is left of the 12-row top row
+        assert avail == 8  # 10 outer rows less the border: exactly the 8 the fullest panel needs
+        assert content == 8 <= avail  # every row of the fullest panel is on screen
+        line, panel, content, avail, top = self._layout(client, None)
+        assert (line, panel, top, avail) == (1, 11, 12, 9)
+        assert content == 8 <= avail
+
+    def test_a_long_state_line_does_not_grow_the_line(self, aprsd, clock):
+        client = AprsdPosition(aprsd.url, TOKEN)
+        client.poll_once()
+        p = poster(aprsd, clock)
+        p.offer(FIX)
+        p.step()
+        p._view = FixPostView(REFUSED, "aprsd refused: " + "x" * 300)
+        line, panel, *_ = self._layout(client, p)
+        assert (line, panel) == (2, 10)
 
     def test_without_the_option_the_line_is_unchanged(self, aprsd):
         client = AprsdPosition(aprsd.url, TOKEN)
