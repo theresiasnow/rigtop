@@ -521,7 +521,7 @@ def _start_rig_fix_poster(cfg: Config) -> RigFixPoster | None:
     # A reading older than the poll period would never be fresh enough to post.
     max_age = min(max(10.0, 2 * cfg.interval + 1), MAX_FIX_AGE)
     poster = RigFixPoster(
-        aprsd.url, aprsd.token, aprsd.position_source, aprsd.post_interval, max_fix_age=max_age
+        aprsd.url, aprsd.token, aprsd.post_source, aprsd.post_interval, max_fix_age=max_age
     )
     poster.start()
     return poster

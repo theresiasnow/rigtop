@@ -8,7 +8,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def _default_serial_port() -> str:
@@ -188,13 +188,15 @@ POSITION_SOURCE_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
 class AprsdConfig(BaseModel):
     """Read-only inbox from a local aprsd instance (shown in the Messages panel)."""
 
+    model_config = ConfigDict(extra="forbid")  # a misspelt or renamed key is an error, not ignored
+
     enabled: bool = False
     url: str = "http://127.0.0.1:8745"
     token: str = ""  # aprsd bearer token
     poll_interval: float = Field(default=3.0, ge=1)
     # Opt in: post the radio's own fix (rigctld get_position, never a fallback) to aprsd.
     post_position: bool = False
-    position_source: str = Field(default="ic705", pattern=POSITION_SOURCE_PATTERN)
+    post_source: str = Field(default="ic705", pattern=POSITION_SOURCE_PATTERN)
     # Seconds between posts: never faster than 2, and well inside aprsd's 30 s default max_age.
     post_interval: float = Field(default=5.0, ge=2, le=15)
 

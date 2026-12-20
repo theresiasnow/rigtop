@@ -146,7 +146,7 @@ port = 11123            # GPS2IP TCP port
 # aprsd source with type = "api" of the same name ([[position.source]], or [position.ic705]
 # mode = "api"). `time` is the host UTC clock when the position was read (rigctld has no GPS time).
 # post_position = false
-# position_source = "ic705"   # the aprsd source name: ^[a-z0-9][a-z0-9_-]{0,31}$
+# post_source = "ic705"       # the aprsd source name: ^[a-z0-9][a-z0-9_-]{0,31}$
 # post_interval = 5           # seconds between posts, 2 to 15 (aprsd's max_age defaults to 30)
 
 # --- TX Watchdog ---

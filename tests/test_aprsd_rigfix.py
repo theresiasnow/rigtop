@@ -733,7 +733,7 @@ class TestCliWiring:
             token="tok",
             url="http://127.0.0.1:9",
             post_position=True,
-            position_source="radio-1",
+            post_source="radio-1",
             post_interval=7.0,
         )
         got = cli._start_rig_fix_poster(cfg)
@@ -797,18 +797,18 @@ class TestCliWiring:
 class TestConfig:
     def test_defaults_are_off(self):
         c = AprsdConfig()
-        assert (c.post_position, c.position_source, c.post_interval) == (False, "ic705", 5.0)
+        assert (c.post_position, c.post_source, c.post_interval) == (False, "ic705", 5.0)
 
     def test_valid_settings(self):
         c = AprsdConfig(
-            enabled=True, token="t", post_position=True, position_source="rig-1", post_interval=2
+            enabled=True, token="t", post_position=True, post_source="rig-1", post_interval=2
         )
-        assert c.post_position and c.position_source == "rig-1" and c.post_interval == 2
+        assert c.post_position and c.post_source == "rig-1" and c.post_interval == 2
 
     @pytest.mark.parametrize("name", ["", "IC705", "-a", "a b", "a" * 33, "a/b", "ic705\n"])
     def test_a_bad_source_name_is_refused(self, name):
         with pytest.raises(ValueError):
-            AprsdConfig(enabled=True, token="t", position_source=name)
+            AprsdConfig(enabled=True, token="t", post_source=name)
 
     @pytest.mark.parametrize("interval", [0, 1.99, -1, 15.1, 600])
     def test_the_interval_is_between_two_and_fifteen_seconds(self, interval):
@@ -819,13 +819,27 @@ class TestConfig:
         with pytest.raises(ValueError, match="post_position needs enabled"):
             AprsdConfig(enabled=False, token="t", post_position=True)
 
+    def test_the_old_position_source_name_is_an_error_not_an_alias(self, tmp_path):
+        from pydantic import ValidationError
+
+        from rigtop.config import load_config
+
+        with pytest.raises(ValidationError, match="position_source"):
+            AprsdConfig(enabled=True, token="t", position_source="ic705")
+        path = tmp_path / "rigtop.toml"
+        path.write_text(
+            '[aprsd]\nenabled = true\ntoken = "t"\nposition_source = "ic705"\n', encoding="utf-8"
+        )
+        with pytest.raises((ValidationError, SystemExit)):
+            load_config(path)
+
     def test_toml_round_trip(self, tmp_path):
         from rigtop.config import load_config
 
         path = tmp_path / "rigtop.toml"
         path.write_text(
             '[aprsd]\nenabled = true\ntoken = "t"\npost_position = true\n'
-            'position_source = "ic705"\npost_interval = 4\n',
+            'post_source = "ic705"\npost_interval = 4\n',
             encoding="utf-8",
         )
         cfg = load_config(path)

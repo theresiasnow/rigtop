@@ -364,7 +364,7 @@ to aprsd. It is **off by default**:
 enabled = true
 token = "..."
 post_position = true        # default false
-position_source = "ic705"   # the aprsd source name: ^[a-z0-9][a-z0-9_-]{0,31}$
+post_source = "ic705"       # the aprsd source name: ^[a-z0-9][a-z0-9_-]{0,31}$
 post_interval = 5           # seconds between posts: 2 to 15 (default 5)
 ```
 
