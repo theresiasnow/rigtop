@@ -1388,6 +1388,7 @@ class RigtopApp(App[None]):
         Binding("ctrl+c", "quit", "Quit", show=False),
         Binding("escape", "clear_input", "Clear", show=False),
         Binding("f1", "show_help", "Help"),
+        Binding("colon", "focus_command", "Command"),
     ]
 
     # ── Reactive title badges ──
@@ -1886,7 +1887,8 @@ class RigtopApp(App[None]):
     # ── Command execution ────────────────────────────────────────────────────
 
     def execute_command(self, raw: str) -> None:
-        parts = raw.strip().split()
+        # A leading ":" is optional (":msg ..." as in the README, vi style).
+        parts = raw.strip().removeprefix(":").split()
         if not parts:
             return
         cmd, args = parts[0].lower(), parts[1:]
@@ -2482,7 +2484,7 @@ class RigtopApp(App[None]):
             "scan",
             "q",
         )
-        self.notify("  ".join(cmds), title="Commands", timeout=8)
+        self.notify("  ".join(cmds) + "\n':' = command line", title="Commands", timeout=8)
 
     def _cmd_scan(self) -> None:
         def _run() -> None:
@@ -2565,6 +2567,11 @@ class RigtopApp(App[None]):
 
     def action_clear_input(self) -> None:
         self.query_one("#cmd-input", Input).clear()
+
+    def action_focus_command(self) -> None:
+        # ":" from anywhere moves to the command line. A focused Input consumes printable keys
+        # itself, so a colon typed inside a command stays a colon.
+        self.query_one("#cmd-input", Input).focus()
 
     def action_show_help(self) -> None:
         self._cmd_help()
