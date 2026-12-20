@@ -325,24 +325,34 @@ Press `:` from any pane to jump to the command line (the colon itself is not typ
 ### GPS source (aprsd)
 
 With `[aprsd]` enabled, a line under the position panel shows which own-position source aprsd is
-using: `GPS source: tbeam · fix · 3s · JO99bc` (source, fix state, age, Maidenhead locator; no
+using: `aprsd GPS: tbeam · fix · 3s · JO99bc` (source, fix state, age, Maidenhead locator; no
 coordinates). Press `F2` (or `:gps`, or click the line) to choose:
 
 - **Auto**: aprsd uses the best source that has a valid fix, in its preference order.
 - **A named source**: aprsd uses only that source. If it has no fix the line says
-  `pinned: lilygo, no fix`; there is no silent fallback.
+  `pinned: lilygo, no fix`; there is no silent fallback, and the confirmation says so too.
 - In Auto, `u` / `d` move the highlighted source up / down in the preference order.
 
-The picker lists every source with its type, state and age. A rejected change shows aprsd's own
-error text (including `storage_unavailable`, when aprsd could not save the choice; nothing
-changed, and the picker re-reads aprsd's state). A fixed (static) source shows `fixed` instead of
-an age. When aprsd reports a note about the saved choice (for example a pinned source that is no
-longer configured), the picker shows it. The picker is offered only when aprsd advertises
-`position_selection`; with an aprsd that cannot switch sources, or none running, rigtop keeps
-working and `F2` says why it is unavailable. With
-`--console` only the same one-line summary is printed (when it changes). Polling uses
-`[aprsd] poll_interval` (at least 2 s); rigtop only calls aprsd's REST API for this and never
-opens a GPS device itself.
+This changes aprsd's own position only; rigtop's APRS-IS beacon and its NMEA/gpsd/WSJT-X outputs
+keep using rigtop's own position (rigctld → GPS2IP → static).
+
+The picker opens on the current choice and lists every source with its type, state and age. One
+change is sent at a time; keys pressed while aprsd has not answered yet are ignored. A rejected
+change shows aprsd's own error text (including `storage_unavailable`, when aprsd could not save
+the choice; nothing changed, and rigtop re-reads aprsd's state). If aprsd does not answer in time
+or the connection drops after the request was sent, the message says the selection *may have been
+applied*, and the line follows whatever aprsd reports next. A fixed (static) source shows `fixed`
+instead of an age. When aprsd reports a note about the saved choice (for example a pinned source
+that is no longer configured), the picker shows it.
+
+While aprsd is not answering, the line reads `aprsd GPS: unknown (aprsd not answering; last:
+tbeam, 10m ago)` instead of showing the last fix as current, and the picker will not open (an
+open picker shows the error and lists states and ages as unknown). The picker is offered only when
+aprsd advertises `position_selection`; with an aprsd that cannot switch sources, or none running,
+rigtop keeps working and `F2` says why it is unavailable. With `--console` only the same one-line
+summary is printed, when the source, fix state, selection or note changes (not as the reading
+ages). Polling uses `[aprsd] poll_interval` (at least 2 s); rigtop only calls aprsd's REST API for
+this and never opens a GPS device itself.
 
 ### TUI title bar badges
 
