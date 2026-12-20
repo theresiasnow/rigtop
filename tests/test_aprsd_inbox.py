@@ -43,7 +43,7 @@ class _Server:
         self.info: dict = {
             "api_version": "1",
             "app_version": "0.1.0",
-            "capabilities": ["messages", "routes", "events"],
+            "capabilities": ["messages", "routes"],  # no events: these tests cover polling
         }
         self.status = 200
         self.body: object | None = None
@@ -263,7 +263,7 @@ class TestCapabilities:
         info = fetch_info(server.url, TOKEN)
         assert info.api_version == "1"
         assert info.app_version == "0.1.0"
-        assert info.capabilities == {"messages", "routes", "events"}
+        assert info.capabilities == {"messages", "routes"}
 
     def test_info_is_read_before_messages(self, server):
         AprsdInbox(server.url, TOKEN, MessageBuffer()).poll_once()
