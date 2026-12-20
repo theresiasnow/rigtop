@@ -1,23 +1,20 @@
 """CQ (DX) zone, IARU zone, and country name lookup from GPS coordinates.
 
-Uses reverse_geocoder for offline country detection (install with: uv add reverse_geocoder).
+Uses the reverse_geocoder packaged city data for offline country detection.
 Zone data is derived from the ARRL DXCC list and ITU zone maps.
 Large countries with multiple zones use lat/lon subregion logic.
 """
 
 from __future__ import annotations
 
-try:
-    import reverse_geocoder as _rg  # type: ignore[import-untyped]
+import csv
+import math
+import sys
+import threading
+from importlib import util as _importlib_util
+from pathlib import Path
 
-    # Pre-initialize the KD-tree in the importing thread so that background
-    # threads (e.g. Textual worker) never need to spawn a subprocess.
-    # Without this, scipy's multiprocessing spawn can fail on Windows when
-    # called from a non-main thread (DLL load / paging-file errors).
-    _rg.search([(0.0, 0.0)], verbose=False)
-    _HAS_RG = True
-except Exception:
-    _HAS_RG = False
+type _CountryRow = tuple[float, float, str]
 
 # ISO 3166-1 alpha-2 → (cq_zone, iaru_zone)
 # Sources: ARRL DXCC list, BigCTY, ITU zone maps.
@@ -539,10 +536,87 @@ _SUBZONE: dict[str, object] = {
 # ---------------------------------------------------------------------------
 
 _cache: dict[tuple[int, int], dict] = {}
+_country_rows: tuple[_CountryRow, ...] | None = None
+_load_lock = threading.Lock()
 
 
 def _grid_key(lat: float, lon: float) -> tuple[int, int]:
     return (int(lat * 2), int(lon * 2))
+
+
+def _reverse_geocoder_data_path() -> Path | None:
+    """Return reverse_geocoder's CSV path without importing its SciPy-backed package.
+
+    Looks next to the installed package first, then in the PyInstaller bundle, where
+    only the package's data files are collected and the module itself may be absent.
+    """
+    dirs: list[Path] = []
+    spec = _importlib_util.find_spec("reverse_geocoder")
+    if spec is not None and spec.submodule_search_locations is not None:
+        dirs.extend(Path(loc) for loc in spec.submodule_search_locations)
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        dirs.append(Path(bundle) / "reverse_geocoder")
+    for d in dirs:
+        path = d / "rg_cities1000.csv"
+        if path.exists():
+            return path
+    return None
+
+
+def _read_country_rows() -> tuple[_CountryRow, ...]:
+    """Parse the city CSV. Missing, unreadable or corrupt data gives an empty tuple."""
+    path = _reverse_geocoder_data_path()
+    if path is None:
+        return ()
+    rows: list[_CountryRow] = []
+    try:
+        with path.open("r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                cc = row.get("cc", "")
+                if not cc:
+                    continue
+                try:
+                    rows.append((float(row["lat"]), float(row["lon"]), cc))
+                except KeyError, ValueError:
+                    continue
+    except OSError, UnicodeDecodeError, csv.Error:
+        return ()
+    return tuple(rows)
+
+
+def _load_country_rows() -> tuple[_CountryRow, ...]:
+    """The city rows, parsed once (also on failure) even when threads race to the first use."""
+    global _country_rows
+    rows = _country_rows
+    if rows is not None:
+        return rows
+    with _load_lock:
+        if _country_rows is None:
+            _country_rows = _read_country_rows()
+        return _country_rows
+
+
+def preload() -> None:
+    """Parse the city data now, so the first poll that needs a country does not pay for it."""
+    _load_country_rows()
+
+
+def _nearest_country(lat: float, lon: float) -> str:
+    rows = _load_country_rows()
+    cos_lat = max(abs(math.cos(math.radians(lat))), 0.01)
+    best_cc = ""
+    best_dist = float("inf")
+    for row_lat, row_lon, cc in rows:
+        d_lat = row_lat - lat
+        d_lon = abs(row_lon - lon)
+        if d_lon > 180:
+            d_lon = 360 - d_lon
+        dist = (d_lat * d_lat) + ((d_lon * cos_lat) * (d_lon * cos_lat))
+        if dist < best_dist:
+            best_dist = dist
+            best_cc = cc
+    return best_cc
 
 
 # ---------------------------------------------------------------------------
@@ -581,13 +655,7 @@ def lookup(lat: float, lon: float) -> dict:
 
 def _get_country(lat: float, lon: float) -> tuple[str, str]:
     """Return (ISO-2 code, display name). Falls back to empty strings."""
-    if _HAS_RG:
-        try:
-            results = _rg.search([(lat, lon)], verbose=False)
-            if results:
-                cc = results[0].get("cc", "")
-                name = _NAMES.get(cc, cc)
-                return cc, name
-        except Exception:
-            pass
-    return "", ""
+    cc = _nearest_country(lat, lon)
+    if not cc:
+        return "", ""
+    return cc, _NAMES.get(cc, cc)

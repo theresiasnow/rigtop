@@ -15,8 +15,10 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # reverse_geocoder only needs scipy.spatial (cKDTree).
-    # Excluding the rest cuts ~150 MB of DLLs and prevents runner OOM.
+    # rigtop/zones.py reads reverse_geocoder's CSV directly (collect_data_files above puts it
+    # in the bundle) and never imports the package or scipy. These excludes keep scipy out
+    # of the build if something else pulls it in; they can go once a frozen build confirms
+    # nothing does.
     excludes=[
         "scipy.fft",
         "scipy.linalg",
