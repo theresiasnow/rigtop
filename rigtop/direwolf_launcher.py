@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from loguru import logger
+
+_KISSPORT_RE = re.compile(r"^\s*KISSPORT\s+(\d+)", re.IGNORECASE)
 
 
 def _default_install_path() -> str:
@@ -28,6 +31,9 @@ class DirewolfLauncher:
         source_configs: dict[str, Path] | None = None,
         stderr_callback: Callable[[str], None] | None = None,
         extra_args: list[str] | None = None,
+        strict_profiles: bool = False,
+        kiss_port: int | None = None,
+        rig_tag: str = "",
     ) -> None:
         self.install_path = Path(install_path)
         # Directory where rigtop writes derived active configs (defaults to install_path).
@@ -36,6 +42,14 @@ class DirewolfLauncher:
         self.source_configs: dict[str, Path] = source_configs or {}
         self.stderr_callback = stderr_callback
         self.extra_args = extra_args or []
+        # True when the rig names its own profile configs: a profile it leaves out is then
+        # an error, never the shared install_path default or another radio's config.
+        self.strict_profiles = strict_profiles
+        # The port rigtop's KISS client connects to; a source config that binds another
+        # KISSPORT would leave the client talking to some other Direwolf.
+        self.kiss_port = kiss_port
+        # Keeps two rigtop instances (different --rig) from overwriting each other's file.
+        self._rig_tag = rig_tag
         self._proc: subprocess.Popen[bytes] | None = None
         self._pty_proc = None  # winpty PtyProcess, Windows only
         self._stderr_thread: threading.Thread | None = None
@@ -74,6 +88,31 @@ class DirewolfLauncher:
 
     # ------------------------------------------------------------------
 
+    def _check_kiss_port(self, src: Path, text: str) -> None:
+        if self.kiss_port is None:
+            return
+        for line in text.splitlines():
+            m = _KISSPORT_RE.match(line)
+            if m and int(m.group(1)) != self.kiss_port:
+                raise RuntimeError(
+                    f"{src.name} sets KISSPORT {m.group(1)} but rigtop connects to port "
+                    f"{self.kiss_port}: they would reach different Direwolf instances. "
+                    f"Make [direwolf]/[rig.direwolf] port match the config file."
+                )
+
+    def source_config(self, profile: str) -> Path:
+        """The source config path for *profile*. Raises FileNotFoundError if none is allowed."""
+        src = self.source_configs.get(profile)
+        if src is not None:
+            return src
+        if self.strict_profiles:
+            raise FileNotFoundError(
+                f"No Direwolf '{profile}' config is set for this rig: add {profile}_config to "
+                f"its [rig.direwolf] block. The shared default and other radios' configs are "
+                f"not used."
+            )
+        return self.install_path / f"direwolf-{profile}.conf"
+
     def generate_active_config(self, profile: str, beacon_enabled: bool = True) -> Path:
         """Derive an active config from the source, writing it to *config_dir*.
 
@@ -81,9 +120,7 @@ class DirewolfLauncher:
         Direwolf does not send RF position beacons.  The user's source file is
         never modified.  Returns the path of the written active config.
         """
-        src = self.source_configs.get(profile)
-        if src is None:
-            src = self.install_path / f"direwolf-{profile}.conf"
+        src = self.source_config(profile)
         if not src.is_file():
             raise FileNotFoundError(
                 f"Direwolf source config not found: {src}. "
@@ -91,6 +128,7 @@ class DirewolfLauncher:
                 f"or place the file in {self.install_path}."
             )
         text = src.read_text(encoding="utf-8")
+        self._check_kiss_port(src, text)
         lines = []
         for line in text.splitlines():
             stripped = line.lstrip()
@@ -100,7 +138,8 @@ class DirewolfLauncher:
             elif stripped.startswith("# [rigtop beacon off] ") and beacon_enabled:
                 line = line.split("# [rigtop beacon off] ", 1)[1]
             lines.append(line)
-        out = self._config_dir / f"direwolf-{profile}-active.conf"
+        tag = f"{self._rig_tag}-" if self._rig_tag else ""
+        out = self._config_dir / f"direwolf-{tag}{profile}-active.conf"
         out.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self._active_config = out
         self._active_profile = profile

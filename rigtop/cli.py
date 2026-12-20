@@ -10,6 +10,7 @@ Sinks: console, tui, wsjtx
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -264,7 +265,7 @@ def _start_rigctld(cfg: Config) -> tuple[RigctldLauncher | None, DirewolfBuffer 
     """
     if not cfg.rig.has_cat:
         return None, None
-    rc = cfg.rig.rigctld or cfg.rigctld
+    rc = cfg.effective_rigctld()
     if rc is None:
         return None, None
 
@@ -311,6 +312,13 @@ def _make_dw_client(cfg: Config) -> DirewolfClient | None:
     return DirewolfClient(host=dw_cfg.host, port=dw_cfg.port)
 
 
+def _rig_tag(cfg: Config) -> str:
+    """File-name tag for the selected rig; empty with one rig, which keeps today's names."""
+    if len(cfg.rigs) < 2:
+        return ""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", cfg.rig.name).strip("-").lower() or "rig"
+
+
 def _make_dw_launcher(
     cfg: Config, config_dir: Path
 ) -> tuple[DirewolfLauncher | None, DirewolfBuffer | None]:
@@ -334,6 +342,9 @@ def _make_dw_launcher(
         source_configs=source_configs,
         stderr_callback=buf.push,
         extra_args=dwcfg.extra_args,
+        strict_profiles=cfg.rig_owns_direwolf_profiles(),
+        kiss_port=dwcfg.port,
+        rig_tag=_rig_tag(cfg),
     )
     return launcher, buf
 

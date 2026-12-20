@@ -2497,8 +2497,13 @@ class RigtopApp(App[None]):
         lnchr = self._dw_launcher
         if lnchr is None:
             return
-        # Source config: explicit path from toml, or fall back to install_path convention.
-        src = lnchr.source_configs.get(profile) or (lnchr.install_path / f"direwolf-{profile}.conf")
+        # Source config: explicit path from toml, or the install_path convention (the launcher
+        # decides, and refuses the fallback when the rig names its own profile configs).
+        try:
+            src = lnchr.source_config(profile)
+        except FileNotFoundError as e:
+            self.notify(str(e), severity="error")
+            return
         if not src.is_file():
             self.notify(f"Config not found: {src}", severity="error")
             return
