@@ -149,11 +149,16 @@ class RigctldLauncher:
         logger.info("Stopping rigctld (pid {})", self._proc.pid)
         self._proc.terminate()
         try:
-            self._proc.wait(timeout=2)
+            # Long enough for rigctld to run rig_close(), which is where Hamlib releases PTT
+            # for the serial RTS/DTR, CM108 and GPIO PTT types.
+            self._proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            logger.warning("rigctld did not exit, killing")
+            logger.warning("rigctld did not exit in 5 s, killing: PTT release was not confirmed")
             self._proc.kill()
-            self._proc.wait()  # reap it so no zombie or open handle outlives rigtop
+            try:
+                self._proc.wait(timeout=2)  # reap it; bounded, a hung driver can ignore SIGKILL
+            except subprocess.TimeoutExpired:
+                logger.error("rigctld (pid {}) did not die after kill", self._proc.pid)
         self._proc = None
 
     def _read_stderr(self) -> None:

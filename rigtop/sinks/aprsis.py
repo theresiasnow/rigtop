@@ -119,8 +119,8 @@ class AprsIsSink(PositionSink):
         return self._rx_count
 
     def start(self) -> None:
+        self._stop_event.clear()  # before _connect(), which refuses to run once stopped
         self._connect()
-        self._stop_event.clear()
         self._keepalive_thread = threading.Thread(
             target=self._keepalive_loop, daemon=True, name="aprsis-keepalive"
         )
@@ -132,6 +132,8 @@ class AprsIsSink(PositionSink):
 
     def _connect(self) -> None:
         """Connect and log in to APRS-IS."""
+        if self._stop_event.is_set():
+            return
         try:
             sock = socket.create_connection((self._server, self._port), timeout=15)
             sock.settimeout(30)
@@ -150,6 +152,11 @@ class AprsIsSink(PositionSink):
             if "verified" not in resp.lower():
                 logger.warning("APRS-IS login may have failed: {}", resp)
             with self._lock:
+                if self._stop_event.is_set():
+                    # close() ran while this connect was in flight: do not publish a session
+                    # nobody will close.
+                    sock.close()
+                    return
                 self._sock = sock
                 self._connected = True
             logger.info("APRS-IS connected to {}:{}", self._server, self._port)
@@ -426,10 +433,14 @@ class AprsIsSink(PositionSink):
 
     def close(self) -> None:
         self._stop_event.set()
-        # Close the socket first: the receiver blocks in recv() and only wakes when the
-        # socket is closed (or its 30 s timeout), so joining it before would stall exit.
+        # Shut the socket down first, then join: the receiver blocks in recv(), and on Linux
+        # only shutdown() wakes it (close() from another thread does not; Windows does wake).
         with self._lock:
             if self._sock:
+                try:
+                    self._sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # already closed or never connected: close() below still runs
                 try:
                     self._sock.close()
                 except Exception:
