@@ -1,3 +1,9 @@
+## v0.18.0 (2026-12-20)
+
+### Feat
+
+- **aprsd**: GPS source picker backed by aprsd own-position selection (#73)
+
 ## v0.17.0 (2026-12-20)
 
 ### Feat
