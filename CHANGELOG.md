@@ -1,3 +1,9 @@
+## v0.19.0 (2026-12-20)
+
+### Feat
+
+- **aprsd**: post the rig's own fix to aprsd POST /v1/position (#79)
+
 ## v0.18.0 (2026-12-20)
 
 ### Feat
