@@ -33,7 +33,7 @@ from rigtop.sinks.tui import AprsBuffer, DirewolfBuffer, MessageBuffer
 from rigtop.sources import Position
 from rigtop.sources.aprsd import AprsdInbox
 from rigtop.sources.aprsd_position import AprsdPosition
-from rigtop.sources.aprsd_rigfix import MAX_FIX_AGE, RigFixPoster, console_note
+from rigtop.sources.aprsd_rigfix import MAX_FIX_AGE, WAITING, RigFixPoster, console_note
 from rigtop.sources.direwolf import DirewolfClient
 from rigtop.sources.gps2ip import Gps2ipSource
 from rigtop.sources.rigctld import RigctldSource
@@ -534,8 +534,13 @@ def _console_note(
     if poster is None:
         return (lambda: console_update(position.view())) if position is not None else None
 
+    active = False  # has the poster said anything but "waiting" yet: then losing it is news
+
     def note() -> tuple[object, str]:
-        key, line = console_note(poster.view())
+        nonlocal active
+        view = poster.view()
+        key, line = console_note(view, active)
+        active = active or view.state != WAITING
         if position is None:
             return key, line
         pos_key, pos_line = console_update(position.view())

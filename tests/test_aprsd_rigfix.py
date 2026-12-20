@@ -27,8 +27,15 @@ from rigtop.sources import Position
 from rigtop.sources.aprsd import MAX_BACKOFF, AprsdRefused
 from rigtop.sources.aprsd_position import AprsdPosition
 from rigtop.sources.aprsd_rigfix import (
+    CLOCK,
+    CLOCK_TOLERANCE,
+    HELD,
+    HELD_FIX_MIN,
+    HELD_FIX_POSTS,
+    HELD_TEXT,
     MAX_FIX_AGE,
     MIN_POST_INTERVAL,
+    NO_FIX_NOTE,
     POSTING,
     REFUSED,
     UNAVAILABLE,
@@ -95,12 +102,23 @@ def poster(srv, clock, url=None, **kw) -> RigFixPoster:
     )
 
 
+def drift(pos: Position, i: int) -> Position:
+    """*pos* moved by a metre-or-less: a live receiver's position is never bit-for-bit constant
+    (the poster stops posting a position that does not change for a minute)."""
+    return Position(pos.lat, pos.lon + i * 1e-7, alt=pos.alt)
+
+
 def run_for(p: RigFixPoster, clock: Clock, seconds: float, *, offer=None, tick=1.0) -> None:
-    """Drive `step()` the way the worker thread would, with time moving *tick* per step."""
+    """Drive `step()` the way the worker thread would, with time moving *tick* per step.
+
+    *offer* is a position the rig keeps reporting, with the jitter of a real receiver.
+    """
     end = clock.mono + seconds
+    n = 0
     while clock.mono < end:
         if offer is not None:
-            p.offer(offer)
+            n += 1
+            p.offer(drift(offer, n))
         p.step()
         clock.advance(tick)
 
@@ -270,6 +288,143 @@ class TestNothingToPost:
         assert aprsd.requests == []
 
 
+class TestHeldPosition:
+    """Hamlib's position has no fix status: a radio that lost its lock (or is set to a manual
+    position) keeps answering with the same position. Only "it never changes" gives it away."""
+
+    def test_the_bound_is_a_minute_or_twelve_intervals(self):
+        assert (HELD_FIX_MIN, HELD_FIX_POSTS) == (60.0, 12)
+
+    def test_an_unchanging_position_stops_being_posted_after_the_bound(self, aprsd, clock, logs):
+        p = poster(aprsd, clock)
+        states = {}
+        for t in range(0, 121):  # a rig polled every second, always answering the same position
+            p.offer(FIX)
+            p.step()
+            states[t] = p.view().state
+            clock.advance(1.0)
+        assert states[0] == states[60] == POSTING  # up to the bound it is still a fix
+        assert states[61] == states[120] == HELD
+        assert p.view() == FixPostView(
+            HELD, "rig position not changing (no GPS lock?), not posting"
+        )
+        assert len(aprsd.posts()) == 13  # t = 0, 5, ..., 60: nothing after the bound
+        assert [m for m in logs if "not changing" in m] == [
+            "aprsd rig fix: rig position not changing (no GPS lock?), not posting"
+        ]  # said once
+
+    def test_a_changed_position_resumes_posting_at_once(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        for _ in range(100):
+            p.offer(FIX)
+            p.step()
+            clock.advance(1.0)
+        assert p.view().state == HELD
+        before = len(aprsd.posts())
+        p.offer(Position(LAT + 0.0001, LON, alt=12.5))  # the radio's position moved
+        p.step()
+        assert len(aprsd.posts()) == before + 1  # posted in that very step
+        assert p.view() == FixPostView(POSTING, "posting rig fix to aprsd as ic705")
+
+    @pytest.mark.parametrize("which", ["lat", "lon", "alt"])
+    def test_a_change_of_any_one_axis_counts(self, aprsd, clock, which):
+        p = poster(aprsd, clock)
+        for _ in range(100):
+            p.offer(FIX)
+            p.step()
+            clock.advance(1.0)
+        assert p.view().state == HELD
+        moved = {"lat": (LAT + 1e-7, LON, 12.5), "lon": (LAT, LON + 1e-7, 12.5)}.get(
+            which, (LAT, LON, 12.6)
+        )
+        p.offer(Position(moved[0], moved[1], alt=moved[2]))
+        p.step()
+        assert p.view().state == POSTING
+
+    def test_a_jittering_reading_never_trips_it(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        seen = set()
+        for i in range(400):  # 400 s of a stationary receiver whose last digit wobbles
+            p.offer(drift(FIX, i))
+            p.step()
+            seen.add(p.view().state)
+            clock.advance(1.0)
+        assert seen == {POSTING}
+        assert len(aprsd.posts()) == 80
+
+    def test_alternating_between_two_positions_is_not_held(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        a, b = FIX, Position(LAT + 1e-6, LON, alt=12.5)
+        for i in range(200):
+            p.offer(a if i % 2 == 0 else b)
+            p.step()
+            clock.advance(1.0)
+        assert p.view().state == POSTING
+
+    def test_gaps_without_a_fix_do_not_reset_the_clock_on_an_unchanged_position(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        for i in range(100):
+            p.offer(FIX if i % 10 else None)  # the rig drops out now and then
+            p.step()
+            clock.advance(1.0)
+        p.offer(FIX)
+        p.step()
+        assert p.view().state == HELD
+
+    def test_the_bound_scales_with_the_post_interval(self, aprsd, clock):
+        p = poster(aprsd, clock, interval=15.0)  # 12 posts of 15 s: 180 s, not 60 s
+        states = []
+        for _ in range(200):
+            p.offer(FIX)
+            p.step()
+            states.append(p.view().state)
+            clock.advance(1.0)
+        assert states[179] == POSTING and states[181] == HELD
+
+    def test_held_makes_no_request_while_it_lasts(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        for _ in range(70):
+            p.offer(FIX)
+            p.step()
+            clock.advance(1.0)
+        seen = len(aprsd.requests)
+        for _ in range(60):
+            p.offer(FIX)
+            p.step()
+            clock.advance(1.0)
+        assert len(aprsd.requests) == seen
+
+    def test_a_held_position_that_then_loses_the_reading_says_waiting(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        for _ in range(70):
+            p.offer(FIX)
+            p.step()
+            clock.advance(1.0)
+        p.offer(None)
+        p.step()
+        assert p.view().state == WAITING
+
+    def test_leaving_held_while_backing_off_goes_back_to_the_refusal(self, aprsd, clock):
+        aprsd.api_sources = set()  # a 409: a minute of backoff
+        p = poster(aprsd, clock)
+        for _ in range(70):
+            p.offer(FIX)
+            p.step()
+            clock.advance(1.0)
+        assert p.view().state == HELD
+        p.offer(drift(FIX, 5))
+        p.step()
+        assert p.view().state == REFUSED  # the 409 is still the reason nothing is posted
+
+    def test_the_view_has_no_coordinates(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        for _ in range(70):
+            p.offer(FIX)
+            p.step()
+            clock.advance(1.0)
+        assert str(LAT) not in p.view().text and HELD_TEXT == p.view().text
+
+
 class TestCadence:
     def test_one_post_per_interval_each_with_a_newer_reading(self, aprsd, clock):
         p = poster(aprsd, clock, interval=5.0)
@@ -320,10 +475,52 @@ class TestCadence:
         clock.advance(5.0)
         back = WALL0 - timedelta(seconds=30)
         p._wall = lambda: back  # NTP stepped the clock back
-        p.offer(FIX)
+        p.offer(drift(FIX, 1))
         p.step()
         assert len(aprsd.posts()) == 1  # nothing older than what aprsd holds is sent
+        # ... and the line does not go on claiming that it posts
+        assert p.view() == FixPostView(CLOCK, "rig fix not posted: host clock went back")
+
+    def test_posting_resumes_once_readings_are_newer_than_the_last_post(self, aprsd, clock, logs):
+        p = poster(aprsd, clock)
+        p.offer(FIX)
+        p.step()  # posted at 12:00:00
+        p._wall = lambda: WALL0 - timedelta(seconds=30)
+        for i in range(1, 4):  # three polls with the clock back: said once, nothing posted
+            clock.advance(5.0)
+            p.offer(drift(FIX, i))
+            p.step()
+        assert p.view().state == CLOCK and len(aprsd.posts()) == 1
+        assert len([m for m in logs if "host clock" in m]) == 1
+        p._wall = clock.wall  # the clock is right again: this reading is newer than the post
+        clock.advance(5.0)
+        p.offer(drift(FIX, 9))
+        p.step()
+        assert len(aprsd.posts()) == 2
+        assert p.view() == FixPostView(POSTING, "posting rig fix to aprsd as ic705")
+
+    def test_a_small_step_back_inside_the_tolerance_is_ignored_not_reported(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        p.offer(FIX)
+        p.step()
+        clock.advance(5.0)
+        p._wall = lambda: WALL0 - timedelta(seconds=CLOCK_TOLERANCE - 1)
+        p.offer(drift(FIX, 1))
+        p.step()
+        assert len(aprsd.posts()) == 1
         assert p.view().state == POSTING
+
+    def test_the_host_clock_going_back_is_not_a_missing_fix_either(self, aprsd, clock):
+        p = poster(aprsd, clock)
+        p.offer(FIX)
+        p.step()
+        clock.advance(5.0)
+        p._wall = lambda: WALL0 - timedelta(seconds=30)
+        p.offer(drift(FIX, 1))
+        p.step()
+        p.offer(None)  # then the fix goes: the line must say so, not keep blaming the clock
+        p.step()
+        assert p.view().state == WAITING
 
     def test_the_real_thread_posts_on_cadence_and_the_server_sees_it(self, aprsd):
         p = RigFixPoster(aprsd.url, TOKEN, "ic705", 2.0)
@@ -371,10 +568,10 @@ class TestRefusals:
         p = poster(aprsd, clock, token="wrong")
         p.offer(FIX)
         delays = []
-        for _ in range(4):
+        for i in range(4):
             delays.append(p.step())
             clock.advance(delays[-1])
-            p.offer(FIX)
+            p.offer(drift(FIX, i))
         assert p.view() == FixPostView(
             REFUSED, "aprsd refused: token rejected (check [aprsd] token)"
         )
@@ -385,13 +582,88 @@ class TestRefusals:
         ("code", "shown"),
         [("invalid_fix", "invalid_fix"), ("invalid_request", "invalid_request"), ("", "invalid")],
     )
-    def test_422_backs_off_and_shows_aprsds_code_only(self, aprsd, clock, code, shown):
+    def test_422_shows_aprsds_code_only_and_retries_on_the_normal_cadence(
+        self, aprsd, clock, code, shown
+    ):
         aprsd.post_status, aprsd.post_code = 422, code
         p = poster(aprsd, clock)
         p.offer(FIX)
         delay = p.step()
         assert p.view() == FixPostView(REFUSED, f"aprsd refused the rig fix ({shown})")
-        assert delay == 10.0
+        assert delay == 5.0  # the post interval: a refused reading is not an outage
+
+    def test_422_does_not_double_the_delay_and_each_retry_is_a_new_reading(
+        self, aprsd, clock, logs
+    ):
+        aprsd.post_status, aprsd.post_code = 422, "invalid_fix"
+        p = poster(aprsd, clock)
+        delays = []
+        for i in range(5):
+            p.offer(drift(FIX, i))
+            delays.append(p.step())
+            clock.advance(delays[-1])
+        assert delays == [5.0] * 5  # a transport failure would give 10, 20, 40, 60
+        assert len(aprsd.posts()) == 5  # one per new reading
+        assert [m for m in logs if "refused the rig fix" in m] == [
+            "aprsd rig fix: aprsd refused the rig fix (invalid_fix)"
+        ]  # said once per change, not per attempt
+
+    def test_a_refused_reading_is_not_sent_again_but_the_next_one_is(self, aprsd, clock):
+        aprsd.post_status, aprsd.post_code = 422, "invalid_fix"
+        p = poster(aprsd, clock)
+        p.offer(FIX)
+        p.step()
+        for _ in range(4):  # no new reading for 20 s: the refused one is not re-sent
+            clock.advance(5.0)
+            p.step()
+        assert len(aprsd.posts()) == 1
+        aprsd.post_status = None
+        p.offer(drift(FIX, 1))
+        p.step()
+        assert len(aprsd.posts()) == 2
+        assert p.view() == FixPostView(POSTING, "posting rig fix to aprsd as ic705")
+
+    def test_a_transport_failure_still_backs_off_after_a_422_streak(self, aprsd, clock):
+        aprsd.post_status, aprsd.post_code = 422, "invalid_fix"
+        p = poster(aprsd, clock)
+        p.offer(FIX)
+        p.step()
+        aprsd.post_status = 503
+        clock.advance(5.0)
+        p.offer(drift(FIX, 1))
+        assert p.step() == 10.0  # the first outage failure: the doubling starts here
+
+    def test_a_source_with_a_shorter_max_age_is_refused_visibly_then_recovers(self, aprsd, clock):
+        """aprsd judges an api post against that source's own max_age (max_age_for), which the
+        poster cannot see: it limits itself to MAX_FIX_AGE only. A reading older than the
+        source's window is refused (422), shown, retried on the normal cadence with the next
+        reading, and the source recovers. (aprsd drops that source's earlier fix on such a
+        post, but one this old has aged out of an 8 s window by then anyway.)"""
+        aprsd.source_max_age = {"ic705": 8.0}
+        p = poster(aprsd, clock)
+        p.offer(FIX)
+        p.step()  # a fresh fix: accepted
+        assert "ic705" in aprsd.held
+        clock.advance(4.0)
+        p.offer(drift(FIX, 1))  # read here ...
+        clock.advance(9.5)  # ... the poll loop stalls, the worker gets to it 9.5 s later
+        delay = p.step()
+        assert aprsd.held == {}  # refused for being older than 8 s
+        assert p.view() == FixPostView(REFUSED, "aprsd refused the rig fix (invalid_fix)")
+        assert delay == 5.0
+        clock.advance(1.0)
+        p.offer(drift(FIX, 2))  # the poll loop is back: a new, fresh reading
+        clock.advance(4.0)
+        p.step()
+        assert "ic705" in aprsd.held
+        assert p.view() == FixPostView(POSTING, "posting rig fix to aprsd as ic705")
+
+    def test_the_default_source_window_accepts_the_same_old_reading(self, aprsd, clock):
+        p = poster(aprsd, clock)  # no per-source override: aprsd's default 30 s
+        p.offer(FIX)
+        clock.advance(9.5)
+        p.step()
+        assert p.view().state == POSTING
 
     def test_text_from_aprsd_never_reaches_the_line(self, aprsd, clock):
         aprsd.post_status, aprsd.post_code = 422, "x\x1b[31m<script>" + "y" * 200
@@ -446,10 +718,10 @@ class TestUnreachable:
         p = RigFixPoster(dead_url(), TOKEN, "ic705", 5.0, clock=clock, wall=clock.wall)
         p.offer(FIX)
         delays = []
-        for _ in range(3):
+        for i in range(3):
             delays.append(p.step())
             clock.advance(delays[-1])
-            p.offer(FIX)
+            p.offer(drift(FIX, i))
         assert p.view() == FixPostView(UNAVAILABLE, "rig fix not posted: aprsd unreachable")
         assert delays == [10.0, 20.0, 40.0]
         assert len([m for m in logs if "rig fix" in m]) == 1
@@ -792,6 +1064,69 @@ class TestCliWiring:
         assert captured["on_rig_fix"] is poster_.offer
         cli._run_console(Config(), cli.AppResources(rig=None, sinks=[]))
         assert captured["on_rig_fix"] is None
+
+
+class TestConsoleReportsWhenPostingStops:
+    """`--console` prints a line when the poster leaves POSTING, not only when it starts."""
+
+    def _run(self, monkeypatch, capsys, clock, p, script, tick=5.0):
+        """Poll the console loop once per script entry (a position or None), the poster stepped
+        after each offer; the loop is ended by a KeyboardInterrupt on the poll after the last."""
+        monkeypatch.setattr(app_module, "_key_listener", lambda stop, tui_sink=None: None)
+        polls = iter(script)
+
+        class Rig(FakeRig):
+            def get_position(self):
+                try:
+                    return next(polls)
+                except StopIteration:
+                    raise KeyboardInterrupt from None
+
+        def on_fix(pos):
+            p.offer(pos)
+            p.step()
+            clock.advance(tick)
+
+        app_module.run(
+            Rig(), [], interval=0.1, position_note=cli._console_note(None, p), on_rig_fix=on_fix
+        )
+        return [ln.strip() for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+
+    def test_losing_the_fix_after_posting_is_printed(self, monkeypatch, capsys, aprsd, clock):
+        p = poster(aprsd, clock)
+        out = self._run(monkeypatch, capsys, clock, p, [FIX, drift(FIX, 1), None, None])
+        assert out.count("posting rig fix to aprsd as ic705") == 1
+        assert out.count(NO_FIX_NOTE) == 1  # said once, on the way out of POSTING
+        assert out.index("posting rig fix to aprsd as ic705") < out.index(NO_FIX_NOTE)
+
+    def test_no_fix_from_the_start_prints_nothing(self, monkeypatch, capsys, aprsd, clock):
+        p = poster(aprsd, clock)
+        out = self._run(monkeypatch, capsys, clock, p, [None, None, None])
+        assert NO_FIX_NOTE not in out and not any("aprsd" in ln for ln in out)
+
+    def test_a_held_position_is_printed_when_it_stops_the_posting(
+        self, monkeypatch, capsys, aprsd, clock
+    ):
+        p = poster(aprsd, clock)
+        script = [FIX] * 6  # the same position for 100 s (each poll is 20 fake seconds apart)
+        out = self._run(monkeypatch, capsys, clock, p, script, tick=20.0)
+        assert HELD_TEXT in out
+        assert out.count(HELD_TEXT) == 1
+
+    def test_posting_again_after_the_fix_returns_is_printed_again(
+        self, monkeypatch, capsys, aprsd, clock
+    ):
+        p = poster(aprsd, clock)
+        script = [FIX, None, None, drift(FIX, 3), drift(FIX, 4)]
+        out = self._run(monkeypatch, capsys, clock, p, script)
+        assert out.count("posting rig fix to aprsd as ic705") == 2
+        assert out.count(NO_FIX_NOTE) == 1
+
+    def test_console_note_says_nothing_while_waiting_unless_it_was_active(self):
+        waiting = FixPostView()
+        assert console_note(waiting)[1] == ""
+        assert console_note(waiting, was_active=True)[1] == NO_FIX_NOTE
+        assert console_note(FixPostView(HELD, HELD_TEXT))[1] == HELD_TEXT
 
 
 class TestConfig:

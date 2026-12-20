@@ -14,8 +14,9 @@ does: 409 `source_not_accepting` unless `source` is an enabled api-type source (
 422 `invalid_request` for unknown/missing fields, kind other than "local", non-numbers, bools,
 non-finite numbers and a `time` that is not UTC; 422 `invalid_fix` for out-of-range or 0,0
 positions, altitude outside -1000..100000, a time more than `clock_skew` ahead, older than
-`max_age` or older than the fix already held; a post rejected for its content drops that source's
-earlier fix, one refused only for being older does not. `held` is what aprsd would use.
+the source's `max_age` (`source_max_age`, else `max_age`) or older than the fix already held; a
+post rejected for its content drops that source's earlier fix, one refused only for being older
+does not. `held` is what aprsd would use.
 """
 
 from __future__ import annotations
@@ -106,7 +107,8 @@ class FakePositionAprsd:
         self.hangup_post = False  # read the POST, then close the socket without any reply
         self.post_times: list[float] = []  # time.monotonic() at which each POST arrived
         self.wall = lambda: datetime.now(UTC)  # aprsd's wall clock (tests may pin it)
-        self.max_age = 30.0
+        self.max_age = 30.0  # [position] max_age, the default freshness of every source
+        self.source_max_age: dict[str, float] = {}  # a source's own max_age (max_age_for)
         self.clock_skew = 5.0
         self.put_threads: list[str] = []
         self.lock = threading.Lock()
@@ -316,7 +318,7 @@ class FakePositionAprsd:
             reason = "altitude is out of range"
         elif observed > now + timedelta(seconds=self.clock_skew):
             reason = "fix timestamp is in the future"
-        elif now - observed > timedelta(seconds=self.max_age):
+        elif now - observed > timedelta(seconds=self.max_age_for(source)):
             reason = "fix is stale"
         if reason:
             self.held.pop(source, None)  # a post rejected for its content drops the earlier fix
@@ -326,6 +328,10 @@ class FakePositionAprsd:
             return 422, "invalid_fix", "fix is older than the one already held"
         self.held[source] = {**nums, "observed": observed}
         return 200, "", ""
+
+    def max_age_for(self, source: str) -> float:
+        """aprsd's PositionConfig.max_age_for: the source's own window, else the default."""
+        return self.source_max_age.get(source, self.max_age)
 
     def posts(self) -> list[dict]:
         return [b for m, p, b in self.requests if m == "POST" and p == "/v1/position"]

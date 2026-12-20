@@ -12,6 +12,12 @@ without a second hardware owner. aprsd accepts that fix for a configured source 
 - the poll loop only calls `offer()` (a lock and an assignment). A dedicated thread posts the
   latest reading through `request_json`, the one HTTP path to aprsd, with bounded timeouts and
   backoff; it makes no CAT connection and transmits nothing;
+- Hamlib's `get_position` carries latitude, longitude and altitude only: no fix status, satellite
+  count or GPS time. A radio that lost its lock, or is set to a manual position, keeps answering
+  with its last-known/typed position, which looks like a fix. The one signal here is that such a
+  position never changes, so a position identical for longer than HELD_FIX_MIN (or
+  HELD_FIX_POSTS post intervals, if longer) is no longer posted and the view says so; aprsd's
+  `max_age` then lets the source go stale honestly. A changed position resumes posting at once;
 - coordinates are sensitive: they live only in the single-slot handoff and the request body.
   Nothing here logs them, and the view, status line and errors never carry them.
 """
@@ -23,7 +29,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -51,9 +57,20 @@ ALT_MIN, ALT_MAX = -1000.0, 100000.0  # metres, as aprsd accepts them
 POST_TIMEOUT = 3.0  # seconds a single request may take
 MAX_FIX_AGE = 20.0  # seconds; a reading older than this is never posted (aprsd max_age is 30)
 _IDLE_CHECK = 1.0  # seconds between looks at the slot while there is nothing to post
+# A position bit-for-bit identical for longer than max(HELD_FIX_MIN, HELD_FIX_POSTS * interval)
+# seconds is a held (no lock) or manual position, not a live fix, and is not posted. A receiver
+# with a lock jitters by metres, so this does not trip on a stationary radio with a real fix.
+HELD_FIX_MIN = 60.0
+HELD_FIX_POSTS = 12
+CLOCK_TOLERANCE = 2.0  # seconds a new reading may trail the last posted time (whole-second times)
 
 WAITING, POSTING, REFUSED, UNAVAILABLE = "waiting", "posting", "refused", "unavailable"
+HELD, CLOCK = "held", "clock"  # not posting: position not changing / host clock went back
 WAITING_TEXT = "no rig fix to post to aprsd"
+HELD_TEXT = "rig position not changing (no GPS lock?), not posting"
+CLOCK_TEXT = "rig fix not posted: host clock went back"
+NO_FIX_NOTE = "no rig fix: not posting to aprsd"  # console: a posting poster lost the fix
+_TRANSIENT = (HELD, CLOCK)  # views that follow the readings, not the result of a post
 
 _SOURCE_NAME = re.compile(POSITION_SOURCE_PATTERN)
 
@@ -115,19 +132,26 @@ class _Reading:
     alt: float | None
     mono: float  # monotonic time it was read: its age
     when: datetime  # UTC wall time it was read, whole seconds: the `time` that is posted
+    since: float  # monotonic time this exact position was first read (it has not changed since)
 
 
 @dataclass(frozen=True)
 class FixPostView:
     """What the UI shows, one immutable snapshot (safe to read from any thread). No coordinates."""
 
-    state: str = WAITING  # WAITING | POSTING | REFUSED | UNAVAILABLE
+    state: str = WAITING  # WAITING | POSTING | REFUSED | UNAVAILABLE | HELD | CLOCK
     text: str = WAITING_TEXT  # one line for the user
 
 
-def console_note(view: FixPostView) -> tuple[tuple, str]:
-    """(change key, line) for console mode: printed when the key changes, nothing while waiting."""
-    return (view.state, view.text), ("" if view.state == WAITING else view.text)
+def console_note(view: FixPostView, was_active: bool = False) -> tuple[tuple, str]:
+    """(change key, line) for console mode: printed when the key changes.
+
+    Nothing is said while waiting for a first fix; waiting after the poster was active (posting,
+    or stopped for another reason) says that posting stopped.
+    """
+    if view.state == WAITING:
+        return (view.state, view.text), (NO_FIX_NOTE if was_active else "")
+    return (view.state, view.text), view.text
 
 
 class RigFixPoster:
@@ -157,6 +181,7 @@ class RigFixPoster:
         self._token = token
         self._source = source
         self._interval = max(interval, MIN_POST_INTERVAL)
+        self._hold_bound = max(HELD_FIX_MIN, HELD_FIX_POSTS * self._interval)
         self._max_fix_age = max_fix_age
         self._post = post
         self._info = info
@@ -171,6 +196,13 @@ class RigFixPoster:
         self._failures = 0
         self._last_attempt: float | None = None
         self._posted_when: datetime | None = None  # the `time` of the reading aprsd last accepted
+        self._tried_when: datetime | None = None  # the `time` of the reading last sent
+        self._refused_when: datetime | None = None  # ... and the last one aprsd refused with 422
+        # offer(): the previous position and when it was first read. A gap of "no fix" does not
+        # reset it: a radio that drops out now and then must not escape the held-position check.
+        self._seen_fix: tuple | None = None
+        self._seen_since = 0.0  # offer(): when that exact position was first read
+        self._base = FixPostView()  # the last view that was not HELD/CLOCK: what to go back to
         self._retry_at = 0.0  # monotonic time before which nothing is attempted
         self._logged: tuple[str, str] | None = None
 
@@ -186,7 +218,10 @@ class RigFixPoster:
             reading = None
             if fix is not None:
                 when = self._wall().astimezone(UTC).replace(microsecond=0)
-                reading = _Reading(*fix, self._clock(), when)
+                now = self._clock()
+                if fix != self._seen_fix:  # any change of lat, lon or alt: a live fix moves
+                    self._seen_fix, self._seen_since = fix, now
+                reading = _Reading(*fix, now, when, self._seen_since)
             with self._lock:
                 self._slot = reading
         except Exception:  # a failing hand-off must never reach the poll loop
@@ -214,7 +249,10 @@ class RigFixPoster:
             return self._step()
         except AprsdRefused as e:
             text, slow = self._refused_text(e)
-            return self._failed(REFUSED, text, slow=slow)
+            flat = e.status == 422  # the reading was refused, not aprsd: the next one may be fine
+            if flat:
+                self._refused_when = self._tried_when
+            return self._failed(REFUSED, text, slow=slow, flat=flat)
         except AprsdUnreachable:
             return self._failed(UNAVAILABLE, "rig fix not posted: aprsd unreachable")
         except AprsdUncertain as e:
@@ -234,15 +272,32 @@ class RigFixPoster:
         now = self._clock()
         reading = self._fresh()
         if reading is None:
-            if self._view.state in (POSTING, WAITING):  # the fix is gone: do not claim posting
+            if self._view.state in (POSTING, WAITING, *_TRANSIENT):  # the fix is gone
                 self._set(WAITING, WAITING_TEXT)
             return max(_IDLE_CHECK, self._retry_at - now)
+        if reading.mono - reading.since > self._hold_bound:
+            # Not changing for this long: a held or manual position, not a live fix.
+            self._set(HELD, HELD_TEXT, transient=True)
+            return _IDLE_CHECK
+        floor = max(
+            (w for w in (self._posted_when, self._refused_when) if w is not None), default=None
+        )
+        not_newer = floor is not None and reading.when <= floor
+        if (
+            not_newer
+            and self._posted_when is not None
+            and self._posted_when - reading.when > timedelta(seconds=CLOCK_TOLERANCE)
+        ):
+            self._set(CLOCK, CLOCK_TEXT, transient=True)  # never post a time older than aprsd's
+            return _IDLE_CHECK
+        if self._view.state in _TRANSIENT:  # the reason to hold back is gone
+            self._set(self._base.state, self._base.text)
         if now < self._retry_at:
             return self._retry_at - now
         if self._last_attempt is not None and now - self._last_attempt < self._interval:
             return self._interval - (now - self._last_attempt)
-        if self._posted_when is not None and reading.when <= self._posted_when:
-            return _IDLE_CHECK  # nothing newer than what aprsd already holds (or a clock step back)
+        if not_newer:
+            return _IDLE_CHECK  # nothing newer than what aprsd already holds or has refused
         self._last_attempt = now
         if self._caps is None:
             self._caps = self._info(self._url, self._token, needed=None).capabilities
@@ -258,6 +313,7 @@ class RigFixPoster:
         }
         if reading.alt is not None:
             body["alt"] = reading.alt
+        self._tried_when = reading.when
         self._post(self._url, self._token, body)
         self._posted_when = reading.when
         self._failures = 0
@@ -276,19 +332,27 @@ class RigFixPoster:
             return f"aprsd refused the rig fix ({code or 'invalid'})", False
         return f"aprsd refused: HTTP {e.status}", False
 
-    def _failed(self, state: str, text: str, *, slow: bool = False) -> float:
-        self._failures += 1
-        self._caps = None  # re-read GET /v1: the service may have been replaced
-        delay = MAX_BACKOFF if slow else backoff_delay(self._interval, self._failures)
+    def _failed(self, state: str, text: str, *, slow: bool = False, flat: bool = False) -> float:
+        """Show a failure and return the delay. *flat*: aprsd answered, so retry on the normal
+        cadence (a new reading each time) instead of backing off like for a transport failure."""
+        if flat:
+            self._failures = 0
+            delay = self._interval
+        else:
+            self._failures += 1
+            self._caps = None  # re-read GET /v1: the service may have been replaced
+            delay = MAX_BACKOFF if slow else backoff_delay(self._interval, self._failures)
         self._retry_at = self._clock() + delay
         self._set(state, text)
         return delay
 
-    def _set(self, state: str, text: str) -> None:
+    def _set(self, state: str, text: str, *, transient: bool = False) -> None:
         self._view = FixPostView(state, text)
+        if not transient:
+            self._base = self._view
         if (state, text) != self._logged:  # one line per change, never per attempt
             self._logged = (state, text)
-            level = "WARNING" if state in (REFUSED, UNAVAILABLE) else "INFO"
+            level = "WARNING" if state in (REFUSED, UNAVAILABLE, *_TRANSIENT) else "INFO"
             logger.log(level, "aprsd rig fix: {}", text)
 
     # ---- thread -------------------------------------------------------------------------
