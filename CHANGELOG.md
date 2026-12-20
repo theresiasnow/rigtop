@@ -1,3 +1,9 @@
+## v0.17.0 (2026-12-20)
+
+### Feat
+
+- **tui**: ':' jumps to the command line and a leading ':' is accepted (#74)
+
 ## v0.16.0 (2026-12-20)
 
 ### Feat
