@@ -70,6 +70,7 @@ class AprsIsSink(PositionSink):
         self._interval = max(interval, 30)  # minimum 30s to be polite
         self._filter = aprs_filter
         self._filter_sent = bool(aprs_filter)  # track if a filter has been sent
+        self._auto_filter = ""  # range filter derived from the first beacon, re-sent on reconnect
 
         self._sock: socket.socket | None = None
         self._connected = False
@@ -160,6 +161,10 @@ class AprsIsSink(PositionSink):
                 self._sock = sock
                 self._connected = True
             logger.info("APRS-IS connected to {}:{}", self._server, self._port)
+            if self._auto_filter and not self._filter:
+                # A new session starts with only the login's filter: without this the feed
+                # goes quiet after every reconnect until the next beacon re-sets it.
+                self._send_filter(self._auto_filter)
         except OSError as e:
             logger.error("APRS-IS connection failed: {}", e)
             with self._lock:
@@ -168,15 +173,24 @@ class AprsIsSink(PositionSink):
     def _receiver_loop(self) -> None:
         """Read incoming APRS-IS packets, parse messages, log traffic."""
         buf = ""
+        session = None  # the socket `buf` belongs to
         while not self._stop_event.is_set():
             with self._lock:
                 sock = self._sock
             if sock is None:
                 self._stop_event.wait(5)
                 continue
+            if sock is not session:
+                buf = ""  # a new session: never glue a fragment of the old one onto it
+                session = sock
             try:
                 data = sock.recv(4096)
                 if not data:
+                    # The peer closed the connection (or close() shut it down under us: then
+                    # _peer_closed finds the socket already forgotten and stays quiet).
+                    # Continuing would spin on an endless stream of empty reads; drop the
+                    # socket and let the keepalive loop reconnect.
+                    self._peer_closed(sock, "the server closed the connection")
                     continue
                 buf += data.decode("ascii", errors="replace")
                 while "\n" in buf:
@@ -192,9 +206,25 @@ class AprsIsSink(PositionSink):
                     logger.info("APRS-IS: {}", line)
             except TimeoutError:
                 continue
-            except OSError:
-                if not self._stop_event.is_set():
-                    self._stop_event.wait(5)
+            except OSError as e:
+                # A reset or aborted connection: the socket is dead, so end the session
+                # instead of retrying recv() on it (and showing "open") until a keepalive fails.
+                self._peer_closed(sock, str(e))
+
+    def _peer_closed(self, sock, reason: str) -> None:
+        """*sock* is dead: forget it, unless a reconnect already replaced it."""
+        with self._lock:
+            current = self._sock is sock
+            if current:
+                self._sock = None
+                self._connected = False
+        if not current:
+            return  # whoever replaced or closed it (close(), the keepalive path) closed it too
+        logger.warning("APRS-IS connection lost: {}", reason)
+        try:
+            sock.close()
+        except OSError:
+            pass
 
     def _handle_message(self, line: str) -> None:
         """Check if line is an APRS message addressed to us, or an ack."""
@@ -409,7 +439,8 @@ class AprsIsSink(PositionSink):
             logger.debug("APRS-IS beacon: {}", packet.strip())
             # Auto-set range filter from first beacon position if none configured
             if not self._filter_sent:
-                self._send_filter(f"r/{pos.lat:.1f}/{pos.lon:.1f}/200")
+                self._auto_filter = f"r/{pos.lat:.1f}/{pos.lon:.1f}/200"
+                self._send_filter(self._auto_filter)
         except OSError as e:
             logger.warning("APRS-IS send failed: {}", e)
             with self._lock:
