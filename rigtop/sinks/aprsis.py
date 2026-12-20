@@ -177,6 +177,11 @@ class AprsIsSink(PositionSink):
             try:
                 data = sock.recv(4096)
                 if not data:
+                    # The server closed the connection. Continuing would spin on an endless
+                    # stream of empty reads; drop the socket and let the keepalive loop
+                    # reconnect.
+                    buf = ""
+                    self._peer_closed(sock)
                     continue
                 buf += data.decode("ascii", errors="replace")
                 while "\n" in buf:
@@ -195,6 +200,18 @@ class AprsIsSink(PositionSink):
             except OSError:
                 if not self._stop_event.is_set():
                     self._stop_event.wait(5)
+
+    def _peer_closed(self, sock) -> None:
+        """The server hung up on *sock*: forget it, unless a reconnect already replaced it."""
+        logger.warning("APRS-IS server closed the connection")
+        with self._lock:
+            if self._sock is sock:
+                self._sock = None
+                self._connected = False
+        try:
+            sock.close()
+        except OSError:
+            pass
 
     def _handle_message(self, line: str) -> None:
         """Check if line is an APRS message addressed to us, or an ack."""
