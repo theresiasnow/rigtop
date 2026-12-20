@@ -22,7 +22,7 @@ import math
 import re
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -110,7 +110,6 @@ def post_position(url: str, token: str, body: dict, timeout: float = POST_TIMEOU
 
 @dataclass(frozen=True)
 class _Reading:
-    seq: int
     lat: float
     lon: float
     alt: float | None
@@ -165,15 +164,13 @@ class RigFixPoster:
         self._wall = wall
         self._lock = threading.Lock()
         self._slot: _Reading | None = None  # the single-slot handoff: only the latest reading
-        self._seq = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._view = FixPostView()
         self._caps: frozenset[str] | None = None  # None: GET /v1 must be (re-)read
         self._failures = 0
         self._last_attempt: float | None = None
-        self._posted_seq = 0  # the reading last accepted by aprsd
-        self._posted_when: datetime | None = None
+        self._posted_when: datetime | None = None  # the `time` of the reading aprsd last accepted
         self._retry_at = 0.0  # monotonic time before which nothing is attempted
         self._logged: tuple[str, str] | None = None
 
@@ -189,10 +186,9 @@ class RigFixPoster:
             reading = None
             if fix is not None:
                 when = self._wall().astimezone(UTC).replace(microsecond=0)
-                reading = _Reading(0, *fix, self._clock(), when)
+                reading = _Reading(*fix, self._clock(), when)
             with self._lock:
-                self._seq += 1
-                self._slot = None if reading is None else replace(reading, seq=self._seq)
+                self._slot = reading
         except Exception:  # a failing hand-off must never reach the poll loop
             logger.warning("rig fix hand-off to aprsd failed")
 
@@ -245,10 +241,8 @@ class RigFixPoster:
             return self._retry_at - now
         if self._last_attempt is not None and now - self._last_attempt < self._interval:
             return self._interval - (now - self._last_attempt)
-        if reading.seq == self._posted_seq or (
-            self._posted_when is not None and reading.when <= self._posted_when
-        ):
-            return _IDLE_CHECK  # nothing newer than what aprsd already holds
+        if self._posted_when is not None and reading.when <= self._posted_when:
+            return _IDLE_CHECK  # nothing newer than what aprsd already holds (or a clock step back)
         self._last_attempt = now
         if self._caps is None:
             self._caps = self._info(self._url, self._token, needed=None).capabilities
@@ -265,7 +259,7 @@ class RigFixPoster:
         if reading.alt is not None:
             body["alt"] = reading.alt
         self._post(self._url, self._token, body)
-        self._posted_seq, self._posted_when = reading.seq, reading.when
+        self._posted_when = reading.when
         self._failures = 0
         self._retry_at = 0.0
         self._set(POSTING, f"posting rig fix to aprsd as {self._source}")
