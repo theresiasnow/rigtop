@@ -154,6 +154,14 @@ tx_timeout = 120       # seconds (minimum 10)
 # host = "127.0.0.1"
 # port = 8001           # Direwolf KISS TCP port
 # install_path = "c:\\direwolf"  # set to enable launcher
+#
+# Per-rig override: a [rig.direwolf] block inside a [[rig]] changes only the keys it sets,
+# the rest come from [direwolf] above (e.g. a different sound-card config for one radio).
+# [[rig]]
+# name = "IC-705"
+# [rig.direwolf]
+# aprs_config   = "c:\\direwolf\\direwolf-aprs-digirig.conf"
+# packet_config = "c:\\direwolf\\direwolf-packet-digirig.conf"
 
 # --- Packet BBS ---
 # Quick QSY to packet BBS frequency via :bbs on / :bbs off in the TUI.

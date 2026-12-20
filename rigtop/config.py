@@ -53,6 +53,7 @@ class RigConfig(BaseModel):
     has_data_modes: bool = True  # show Data button (maps FM↔PKTFM etc.)
     has_cat: bool = True  # False for a radio with no CAT/rigctld (e.g. behind a Digirig): no rig
     rigctld: RigctldConfig | None = None  # per-rig serial config; overrides global [rigctld]
+    direwolf: DirewolfConfig | None = None  # per-rig Direwolf settings; overlay on [direwolf]
 
     @field_validator("att_steps")
     @classmethod
@@ -253,6 +254,19 @@ class Config(BaseModel):
             # Bypass validate_assignment to avoid infinite recursion.
             object.__setattr__(self, "rig", self.rigs[0])
         return self
+
+    def effective_direwolf(self) -> DirewolfConfig | None:
+        """The selected rig's ``[rig.direwolf]`` laid over the global ``[direwolf]``.
+
+        Only the keys the rig block sets override the global value; a rig without its own
+        block uses the global one as is. None when neither is configured.
+        """
+        rig_dw = self.rig.direwolf
+        if rig_dw is None:
+            return self.direwolf
+        if self.direwolf is None:
+            return rig_dw
+        return self.direwolf.model_copy(update=rig_dw.model_dump(exclude_unset=True))
 
     def select_rig(self, name: str | None = None) -> None:
         """Set *self.rig* to the rig matching *name* (first rig if None)."""
