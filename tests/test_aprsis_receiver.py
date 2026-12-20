@@ -126,6 +126,10 @@ class TestPeerHangUp:
             while s._sock is not None and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert s._sock is None and not s.connected
+            # _peer_closed forgets the socket first and closes it right after (with a log line in
+            # between), so wait for the close itself instead of assuming it already happened.
+            while client.fileno() != -1 and time.monotonic() < deadline:
+                time.sleep(0.02)
             assert client.fileno() == -1
         finally:
             _stop(s, t)
