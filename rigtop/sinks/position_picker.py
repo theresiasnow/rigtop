@@ -23,12 +23,13 @@ if TYPE_CHECKING:
 
 PICKER_KEY = "f2"
 _AUTO_ID = "__auto__"
-_UNAVAILABLE_HINT = "aprsd has no selectable position sources"
+_UNAVAILABLE_HINT = "selection unavailable"
 
 
-def format_age(seconds: float | None) -> str:
+def format_age(seconds: float | None, *, static: bool = False) -> str:
+    """Age as 12s / 3m / 2h. A static source has no age (aprsd sends null): "fixed"."""
     if seconds is None:
-        return "?"
+        return "fixed" if static else "?"
     s = int(seconds)
     if s < 120:
         return f"{s}s"
@@ -56,7 +57,10 @@ def position_line(view: PositionView, now: float | None = None) -> str:
     sel = st.selection
     if st.selected is not None and st.fix_state in ("fix", "static"):
         name = f"{st.selected} (pinned)" if sel.mode == "pinned" else st.selected
-        parts = [name, st.fix_state, format_age(age)]
+        if st.fix_state == "static":
+            parts = [name, format_age(age, static=True)]
+        else:
+            parts = [name, st.fix_state, format_age(age)]
         if st.locator:
             parts.append(st.locator)
         line = "GPS source: " + " · ".join(parts)
@@ -70,9 +74,18 @@ def position_line(view: PositionView, now: float | None = None) -> str:
     return line
 
 
+def console_line(view: PositionView, now: float | None = None) -> str:
+    """The console-mode one-liner: the status line plus aprsd's note, so a change in either
+    prints again."""
+    line = position_line(view, now)
+    note = view.status.selection.note if view.status is not None else None
+    return f"{line} · aprsd: {note}" if line and note else line
+
+
 def provider_label(p, *, selected: bool, pinned: bool) -> str:
     mark = ("● pinned " if pinned else "● active ") if selected else "  "
-    return f"{mark}{p.name:<16} {p.type:<9} {p.state:<12} {format_age(p.age_s):>5}"
+    age = format_age(p.age_s, static=p.type == "static")
+    return f"{mark}{p.name:<16} {p.type:<9} {p.state:<12} {age:>5}"
 
 
 def picker_options(view: PositionView) -> list[tuple[str, str]]:
@@ -161,6 +174,7 @@ class PositionPicker(ModalScreen[None]):
     DEFAULT_CSS = """
     PositionPicker { align: center middle; }
     PositionPicker > Static#gps-title { width: 70; padding: 0 1; background: $panel; }
+    PositionPicker > Static#gps-note { width: 70; padding: 0 1; background: $panel; }
     PositionPicker > OptionList { width: 70; height: auto; max-height: 16; }
     PositionPicker > Static#gps-hint { width: 70; padding: 0 1; background: $panel; }
     """
@@ -177,6 +191,7 @@ class PositionPicker(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         yield Static("GPS source", id="gps-title")
+        yield Static("", id="gps-note")
         yield OptionList(id="gps-options")
         yield Static(
             "Enter: choose · u/d: move up/down in Auto · Esc: close",
@@ -188,8 +203,17 @@ class PositionPicker(ModalScreen[None]):
         self._refill(first=True)
         self.query_one(OptionList).focus()
 
+    def _show_note(self, view: PositionView) -> None:
+        note = view.status.selection.note if view.status is not None else None
+        widget = self.query_one("#gps-note", Static)
+        # Plain Text, never markup: the note is aprsd's own words.
+        widget.update(Text(f"aprsd: {note}", style="yellow") if note else "")
+        widget.display = bool(note)
+
     def _refill(self, first: bool = False) -> None:
-        rows = picker_options(self._client.view())
+        view = self._client.view()
+        self._show_note(view)
+        rows = picker_options(view)
         if rows == self._shown:
             return
         opts = self.query_one(OptionList)

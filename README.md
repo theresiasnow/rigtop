@@ -334,8 +334,12 @@ coordinates). Press `F2` (or `:gps`, or click the line) to choose:
 - In Auto, `u` / `d` move the highlighted source up / down in the preference order.
 
 The picker lists every source with its type, state and age. A rejected change shows aprsd's own
-error text. The picker is offered only when aprsd advertises `position_selection`; with an older
-aprsd, or none running, rigtop keeps working and `F2` says why it is unavailable. With
+error text (including `storage_unavailable`, when aprsd could not save the choice; nothing
+changed, and the picker re-reads aprsd's state). A fixed (static) source shows `fixed` instead of
+an age. When aprsd reports a note about the saved choice (for example a pinned source that is no
+longer configured), the picker shows it. The picker is offered only when aprsd advertises
+`position_selection`; with an aprsd that cannot switch sources, or none running, rigtop keeps
+working and `F2` says why it is unavailable. With
 `--console` only the same one-line summary is printed (when it changes). Polling uses
 `[aprsd] poll_interval` (at least 2 s); rigtop only calls aprsd's REST API for this and never
 opens a GPS device itself.

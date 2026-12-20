@@ -55,6 +55,9 @@ def run(client, scenario):
     return asyncio.run(go())
 
 
+NOTE = "pinned source 'x' no longer configured; reverted to auto"
+
+
 def polled(srv, **kw) -> AprsdPosition:
     c = AprsdPosition(srv.url, TOKEN, **kw)
     c.poll_once()
@@ -102,7 +105,7 @@ class TestLine:
             return isinstance(app.screen, PositionPicker), app.notify.call_args
 
         opened, call = run(polled(aprsd), scenario)
-        assert not opened and "no named position sources" in call.args[0]
+        assert not opened and "cannot switch sources (upgrade aprsd)" in call.args[0]
 
 
 class TestPicker:
@@ -182,6 +185,54 @@ class TestPicker:
         assert call.args[0] == "Not changed: invalid_request: source is disabled"
         assert call.kwargs["severity"] == "error" and call.kwargs["markup"] is False
         assert client.view().status.selection.mode == "auto"
+
+    def test_a_503_shows_aprsds_text_and_the_picker_follows_get(self, aprsd):
+        client = polled(aprsd)
+
+        async def scenario(app, pilot):
+            await pilot.press("f2")
+            await pilot.pause()
+            aprsd.put_status, aprsd.put_code = 503, "storage_unavailable"
+            aprsd.put_message = "the selection could not be saved; nothing changed"
+            aprsd.apply({"mode": "pinned", "source": "tbeam"})  # moved on behind our back
+            await pilot.press("down", "down", "enter")  # try to pin lilygo
+            await until(pilot, lambda: app.notify.called)
+            await until(pilot, lambda: client.view().status.selection.pinned == "tbeam")
+            opts = app.screen.query_one("OptionList")
+            await until(pilot, lambda: "pinned" in str(opts.get_option("tbeam").prompt))
+            return isinstance(app.screen, PositionPicker), app.notify.call_args
+
+        still_open, call = run(client, scenario)
+        assert still_open
+        assert call.args[0] == (
+            "Not changed: storage_unavailable: the selection could not be saved; nothing changed"
+        )
+        assert call.kwargs["severity"] == "error" and call.kwargs["markup"] is False
+
+    def test_the_note_is_shown_in_the_picker_and_hidden_without_one(self, aprsd):
+        aprsd.note = NOTE
+        client = polled(aprsd)
+
+        async def scenario(app, pilot):
+            await pilot.press("f2")
+            await pilot.pause()
+            note = app.screen.query_one("#gps-note")
+            shown = (note.display, note.render().plain)
+            aprsd.note = None
+            client.poll_once()
+            await until(pilot, lambda: not note.display)
+            return shown
+
+        display, text = run(client, scenario)
+        assert display and text == f"aprsd: {NOTE}"
+
+    def test_picker_without_a_note_has_no_note_line(self, aprsd):
+        async def scenario(app, pilot):
+            await pilot.press("f2")
+            await pilot.pause()
+            return app.screen.query_one("#gps-note").display
+
+        assert run(polled(aprsd), scenario) is False
 
     def test_reorder_with_d_and_u_in_auto(self, aprsd):
         client = polled(aprsd)

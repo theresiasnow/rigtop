@@ -37,6 +37,7 @@ class FakePositionAprsd:
             provider("lilygo", state="stale", age_s=40),
             provider("fixed", "static", age_s=None),
         ]
+        self.note: str | None = None  # selection.note (additive; null when absent)
         self.mode = "auto"
         self.pinned: str | None = None
         self.preference: list[str] = ["tbeam", "lilygo", "fixed"]
@@ -182,6 +183,7 @@ class FakePositionAprsd:
                 "mode": self.mode,
                 "pinned": self.pinned,
                 "preference": self.preference,
+                "note": self.note,
             },
             "providers": self.providers,
             **self.extra_fields,

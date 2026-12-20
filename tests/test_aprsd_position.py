@@ -10,6 +10,7 @@ import pytest
 from loguru import logger
 
 from rigtop.sinks.position_picker import (
+    console_line,
     format_age,
     moved,
     picker_options,
@@ -91,7 +92,10 @@ class TestPolling:
         v = c.view()
         assert v.available and not v.can_select
         assert position_line(v).startswith("GPS source: tbeam")
-        assert "no named position sources" in unavailable_reason(c)
+        assert unavailable_reason(c) == (
+            "GPS source: this aprsd version cannot switch sources (upgrade aprsd)"
+        )
+        assert "no named position sources" not in unavailable_reason(c)
         assert c.select_pinned("tbeam").ok is False
         assert aprsd.puts() == []  # not even attempted
 
@@ -259,10 +263,29 @@ class TestSelectionWrites:
     def test_failed_put_leaves_the_view_alone(self, aprsd):
         c = client(aprsd)
         c.poll_once()
-        before = c.view()
+        before = c.view().status
         aprsd.put_status = 422
         c.select_pinned("tbeam")
-        assert c.view() is before
+        assert c.view().status == before  # nothing changed, and nothing invented
+        assert c.view().error == ""
+
+    def test_503_storage_unavailable_shows_aprsd_text_and_the_state_is_refetched(self, aprsd):
+        c = client(aprsd)
+        c.poll_once()
+        aprsd.put_status, aprsd.put_code = 503, "storage_unavailable"
+        aprsd.put_message = "the selection could not be saved; nothing changed"
+        # aprsd's state moves on behind our back (another client): the view must follow GET,
+        # not whatever we assumed before the failed PUT.
+        aprsd.apply({"mode": "pinned", "source": "lilygo"})
+        gets = [m for m, p, _ in aprsd.requests if m == "GET" and p == "/v1/position"]
+        r = c.select_auto()
+        assert not r.ok
+        assert r.text == (
+            "Not changed: storage_unavailable: the selection could not be saved; nothing changed"
+        )
+        after = [m for m, p, _ in aprsd.requests if m == "GET" and p == "/v1/position"]
+        assert len(after) == len(gets) + 1
+        assert c.view().status.selection.pinned == "lilygo"
 
     def test_timeout_says_it_may_have_been_applied(self, aprsd):
         aprsd.delay = 1.0
@@ -332,7 +355,38 @@ class TestRendering:
 
     def test_static_fix(self):
         v = self._view(selected="fixed", fix_state="static", age_s=None, locator="JO99bc")
-        assert position_line(v, now=100.0) == "GPS source: fixed · static · ? · JO99bc"
+        assert position_line(v, now=100.0) == "GPS source: fixed · fixed · JO99bc"
+        assert "?" not in position_line(v, now=100.0)
+
+    def test_static_provider_in_the_list_says_fixed_not_a_question_mark(self):
+        v = self._view(
+            providers=[provider("tbeam"), provider("home", "static", age_s=None)],
+            selection={"mode": "auto", "pinned": None, "preference": ["tbeam", "home"]},
+        )
+        rows = dict(picker_options(v))
+        assert rows["home"].rstrip().endswith("fixed") and "?" not in rows["home"]
+        assert rows["tbeam"].rstrip().endswith("1s")  # a stream source still shows its age
+
+    def test_a_streaming_provider_without_an_age_stays_a_question_mark(self):
+        v = self._view(providers=[provider("lilygo", state="waiting", age_s=None)])
+        assert dict(picker_options(v))["lilygo"].rstrip().endswith("?")
+
+    def test_the_note_is_parsed_and_tolerated_when_absent(self):
+        note = "pinned source 'x' no longer configured; reverted to auto"
+        sel = {"mode": "auto", "pinned": None, "preference": ["tbeam"], "note": note}
+        assert parse_position({"selection": sel}).selection.note == note
+        sel.pop("note")
+        assert parse_position({"selection": sel}).selection.note is None
+        assert parse_position({"selection": {**sel, "note": 5}}).selection.note is None
+        assert parse_position({"selection": {**sel, "note": None}}).selection.note is None
+
+    def test_console_line_carries_the_note_so_a_change_prints_again(self):
+        note = "pinned source 'x' no longer configured; reverted to auto"
+        sel = {"mode": "auto", "pinned": None, "preference": ["tbeam"], "note": note}
+        line = console_line(self._view(selection=sel), now=100.0)
+        assert line == f"GPS source: tbeam · fix · 3s · JO99bc · aprsd: {note}"
+        assert console_line(self._view(), now=100.0) == "GPS source: tbeam · fix · 3s · JO99bc"
+        assert console_line(PositionView()) == ""
 
     def test_no_position(self):
         v = self._view(selected=None, fix_state="none", age_s=None, locator=None)

@@ -33,7 +33,10 @@ from rigtop.sources.aprsd import (
 )
 
 POSITION_CAP = "position"  # a position provider is enabled
-SELECTION_CAP = "position_selection"  # at least one named source is configured
+# aprsd advertises this whenever any ENABLED source exists (legacy tables included), so a
+# server that has `position` without it is an aprsd that cannot switch sources (pre-PR #27).
+SELECTION_CAP = "position_selection"
+NO_SWITCH_REASON = "this aprsd version cannot switch sources (upgrade aprsd)"
 MIN_INTERVAL = 2.0  # seconds; this poller never asks aprsd more often than that
 
 _FIX_STATES = frozenset({"fix", "static", "none"})
@@ -69,6 +72,7 @@ class Selection:
     mode: str  # "auto" | "pinned"
     pinned: str | None
     preference: tuple[str, ...]
+    note: str | None = None  # aprsd: the saved choice could not be fully restored at start
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,7 @@ def parse_position(body: object) -> PositionStatus:
         mode=mode,
         pinned=_clean(sel.get("pinned")) or None,
         preference=tuple(n for n in map(_clean, pref if isinstance(pref, list) else []) if n),
+        note=_clean(sel.get("note"), 160) or None,
     )
     providers = body.get("providers")
     parsed = map(_parse_provider, providers) if isinstance(providers, list) else ()
@@ -271,7 +276,7 @@ class AprsdPosition:
                 polled=True,
                 available=True,
                 can_select=can_select,
-                reason="" if can_select else "aprsd has no named position sources to choose from",
+                reason="" if can_select else NO_SWITCH_REASON,
                 status=status,
                 fetched_at=self._clock(),
             )
@@ -317,7 +322,11 @@ class AprsdPosition:
         if not view.can_select:
             return SelectResult(False, f"Not changed: {view.reason or 'selection unavailable'}")
         result, status = self._put(self._url, self._token, payload)
-        if status is not None and not self._stop.is_set():
+        if status is None and not self._stop.is_set():
+            # Refused, unreadable or unanswered: the real state is whatever aprsd says now,
+            # not what we assume. Ask (we are on the worker thread; poll_once never raises).
+            self.poll_once()
+        elif status is not None and not self._stop.is_set():
             with self._lock:
                 self._gen += 1
                 self._view = PositionView(

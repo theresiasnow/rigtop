@@ -27,7 +27,7 @@ from rigtop.config import Config, SinkConfig, load_config
 from rigtop.direwolf_launcher import DirewolfLauncher
 from rigtop.rigctld_launcher import RigctldLauncher
 from rigtop.sinks import PositionSink, create_sink
-from rigtop.sinks.position_picker import position_line
+from rigtop.sinks.position_picker import console_line
 from rigtop.sinks.tui import AprsBuffer, DirewolfBuffer, MessageBuffer
 from rigtop.sources import Position
 from rigtop.sources.aprsd import AprsdInbox
@@ -672,7 +672,7 @@ def main() -> None:
                 watchdog=cfg.watchdog,
                 static_pos=static_pos,
                 position_note=(
-                    (lambda: position_line(aprsd_position.view())) if aprsd_position else None
+                    (lambda: console_line(aprsd_position.view())) if aprsd_position else None
                 ),
             )
     except KeyboardInterrupt:
