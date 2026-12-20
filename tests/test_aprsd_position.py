@@ -6,7 +6,6 @@ import functools
 import threading
 
 import pytest
-from loguru import logger
 
 from rigtop.sinks.position_picker import (
     console_line,
@@ -188,19 +187,14 @@ class TestCoordinatesStayOut:
         names = set(PositionStatus.__dataclass_fields__)
         assert not names & {"lat", "lon", "alt", "latitude", "longitude"}
 
-    def test_never_logged_or_kept_even_when_polls_fail_and_succeed(self, aprsd):
-        seen: list[str] = []
-        sink = logger.add(lambda m: seen.append(str(m)), level="DEBUG")
-        try:
-            c = client(aprsd)
-            c.poll_once()
-            aprsd.position_status = 500
-            c.poll_once()
-            c._token = "wrong"
-            c.poll_once()
-        finally:
-            logger.remove(sink)
-        blob = " ".join(seen) + repr(c.view()) + position_line(c.view())
+    def test_never_logged_or_kept_even_when_polls_fail_and_succeed(self, aprsd, logs):
+        c = client(aprsd)
+        c.poll_once()
+        aprsd.position_status = 500
+        c.poll_once()
+        c._token = "wrong"
+        c.poll_once()
+        blob = " ".join(logs) + repr(c.view()) + position_line(c.view())
         assert str(LAT) not in blob and str(LON) not in blob
         assert "59.12" not in blob and "18.65" not in blob
 

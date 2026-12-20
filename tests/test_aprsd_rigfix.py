@@ -16,7 +16,6 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from loguru import logger
 
 import rigtop.app as app_module
 import rigtop.cli as cli
@@ -79,15 +78,6 @@ def aprsd(clock):
     with FakePositionAprsd() as srv:
         srv.wall = clock.wall  # aprsd judges freshness on the same clock the poster stamps with
         yield srv
-
-
-@pytest.fixture
-def logs():
-    """Every message loguru emits at any level while the test runs."""
-    lines: list[str] = []
-    sink = logger.add(lambda m: lines.append(m.record["message"]), level=0, format="{message}")
-    yield lines
-    logger.remove(sink)
 
 
 def poster(srv, clock, url=None, **kw) -> RigFixPoster:
