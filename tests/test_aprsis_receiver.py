@@ -74,7 +74,7 @@ class TestPeerHangUp:
         finally:
             logger.remove(hid)
         assert s._sock is new and s.connected
-        assert old.closed == 1 and new.closed == 0
+        assert old.closed == 0 and new.closed == 0  # not ours to close: its replacer did
         assert not seen  # the live session is fine: nothing to warn about
 
     def test_a_partial_line_is_not_glued_onto_the_next_session(self):

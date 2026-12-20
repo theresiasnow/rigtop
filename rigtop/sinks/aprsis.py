@@ -218,8 +218,9 @@ class AprsIsSink(PositionSink):
             if current:
                 self._sock = None
                 self._connected = False
-        if current:
-            logger.warning("APRS-IS connection lost: {}", reason)
+        if not current:
+            return  # whoever replaced or closed it (close(), the keepalive path) closed it too
+        logger.warning("APRS-IS connection lost: {}", reason)
         try:
             sock.close()
         except OSError:
