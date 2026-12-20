@@ -186,6 +186,16 @@ def _apply_cli_overrides(cfg: Config, args: argparse.Namespace) -> tuple[Config,
 def _create_sinks(cfg: Config) -> tuple[list[PositionSink], set[int]]:
     """Create all configured sinks. Returns (sinks, disabled_ids)."""
     sink_cfgs = list(cfg.sinks)
+    if not cfg.rig.has_cat:
+        # The CI-V proxy opens its own rigctld connection (default 127.0.0.1:4532), which with
+        # no CAT could be another radio's: keep it off, not merely unconfigured.
+        for i, s in enumerate(sink_cfgs):
+            if s.type == "civ_proxy" and s.enabled:
+                _console.print(
+                    "  [yellow]CI-V proxy disabled:[/yellow] [dim]needs CAT control "
+                    "(has_cat = false)[/dim]"
+                )
+                sink_cfgs[i] = s.model_copy(update={"enabled": False})
     sinks = [create_sink(s.model_dump(exclude_defaults=False)) for s in sink_cfgs]
     disabled_ids = {id(sinks[i]) for i, s in enumerate(sink_cfgs) if not s.enabled}
     return sinks, disabled_ids

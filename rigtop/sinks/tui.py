@@ -1614,9 +1614,14 @@ class RigtopApp(App[None]):
             self.call_from_thread(self.query_one(PropagationPanel).render_data, data)
 
     def _pick_position(self, rig) -> tuple[Position | None, str]:
-        """Best position: rig GPS, then the gps2ip fallback, then the static position."""
+        """Best position: rig GPS, then the gps2ip fallback, then the static position.
+
+        Same order as ``rigtop.app.resolve_position`` (sinks must not import ``rigtop.app``:
+        circular import), plus the throttled gps2ip reconnect the TUI needs. Keep the two in
+        step. The source is "none" when there is no rig and no other source has a fix.
+        """
         pos = rig.get_position() if rig is not None else None
-        gps_src = "rig"
+        gps_src = "rig" if rig is not None else "none"
         if pos is None and self._gps_fallback:
             if not self._gps_fallback.connected:
                 now = _time.monotonic()
@@ -1633,14 +1638,19 @@ class RigtopApp(App[None]):
             gps_src = "static"
         return pos, gps_src
 
-    def _do_poll_no_rig(self) -> dict:
-        """Poll for a radio without CAT: position only, no PTT, frequency or meters."""
-        pos, gps_src = self._pick_position(None)
-        result: dict = {"pos": pos, "gps_src": gps_src, "source_label": "no-rig"}
+    @staticmethod
+    def _position_result(pos: Position | None, gps_src: str, source_label: str) -> dict:
+        """The position part of a poll result, shared by the rig and no-rig polls."""
+        result: dict = {"pos": pos, "gps_src": gps_src, "source_label": source_label}
         if pos is not None:
             result["grid"] = maidenhead(pos.lat, pos.lon)
             result["location"] = _zone_lookup(pos.lat, pos.lon)
         return result
+
+    def _do_poll_no_rig(self) -> dict:
+        """Poll for a radio without CAT: position only, no PTT, frequency or meters."""
+        pos, gps_src = self._pick_position(None)
+        return self._position_result(pos, gps_src, "no-rig")
 
     def _do_poll(self) -> dict:
         rig = self._rig
@@ -1663,15 +1673,7 @@ class RigtopApp(App[None]):
             self.call_from_thread(self._apply_wd_state, dict(wd_data))
             wd_data["wd_event"] = None  # already notified; _apply_data must not repeat it
         pos, gps_src = self._pick_position(rig)
-
-        result: dict = {
-            "pos": pos,
-            "gps_src": gps_src,
-            "source_label": str(rig),
-        }
-        if pos is not None:
-            result["grid"] = maidenhead(pos.lat, pos.lon)
-            result["location"] = _zone_lookup(pos.lat, pos.lon)
+        result = self._position_result(pos, gps_src, str(rig))
 
         # Optional reads: one slow answer must not discard the whole poll.
         mode, passband = optional_read(rig.get_mode_and_passband, default=(None, None))
@@ -1870,7 +1872,8 @@ class RigtopApp(App[None]):
         )
 
     def _show_conn_error(self, msg: str) -> None:
-        self.notify(f"rigctld: {msg}", title="Connection error", severity="warning")
+        who = "rigctld" if self._rig is not None else "position source"
+        self.notify(f"{who}: {msg}", title="Connection error", severity="warning")
 
     # ── Command execution ────────────────────────────────────────────────────
 
@@ -1961,6 +1964,10 @@ class RigtopApp(App[None]):
             msg = "APRS ON"
             if qsy:
                 msg += f" ({', '.join(qsy)})"
+            elif self._rig is None and self._aprs_config and self._aprs_config.freq > 0:
+                msg += f" (no CAT: tune the radio to {self._aprs_config.freq:.3f} MHz yourself)"
+                self.notify(msg, title="APRS", severity="warning")
+                return
             self.notify(msg, title="APRS")
         elif action == "off":
             for s in sinks:
@@ -2018,6 +2025,13 @@ class RigtopApp(App[None]):
             self.query_one(AprsPanel).render_data(self._aprs_buffer, title="Packet Traffic")
             self.query_one(MsgPanel).render_data(self._msg_buffer)
             self._start_direwolf("packet")
+            if self._rig is None:
+                self.notify(
+                    f"Packet ON (no CAT: tune the radio to {cfg.freq:.3f} MHz {cfg.mode} yourself)",
+                    title="Packet",
+                    severity="warning",
+                )
+                return
             self.notify(f"Packet ON ({', '.join(qsy)})", title="Packet")
         elif action == "off":
             restored = []
@@ -2121,6 +2135,10 @@ class RigtopApp(App[None]):
         self._cmd_sink_toggle("AprsIsSink", "APRS-IS", args)
 
     def _cmd_civ(self, args: list[str]) -> None:
+        if self._rig is None and args[:1] == ["on"]:
+            # The proxy would open its own rigctld connection, possibly to another radio's.
+            self.notify("No rig (no CAT control): CI-V proxy not started", severity="error")
+            return
         self._cmd_sink_toggle("CivProxySink", "CI-V", args)
 
     _DATA_MODE_MAP: ClassVar[dict[str, str]] = {
