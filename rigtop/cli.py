@@ -33,6 +33,7 @@ from rigtop.sinks.tui import AprsBuffer, DirewolfBuffer, MessageBuffer
 from rigtop.sources import Position
 from rigtop.sources.aprsd import AprsdInbox
 from rigtop.sources.aprsd_position import AprsdPosition
+from rigtop.sources.aprsd_rigfix import MAX_FIX_AGE, RigFixPoster, console_note
 from rigtop.sources.direwolf import DirewolfClient
 from rigtop.sources.gps2ip import Gps2ipSource
 from rigtop.sources.rigctld import RigctldSource
@@ -55,6 +56,7 @@ class AppResources:
     static_pos: Position | None = None
     aprsd_inbox: AprsdInbox | None = None
     aprsd_position: AprsdPosition | None = None
+    rig_fix_poster: RigFixPoster | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -507,9 +509,44 @@ def _start_aprsd(
     return inbox, inbox.send, position
 
 
+def _start_rig_fix_poster(cfg: Config) -> RigFixPoster | None:
+    """Start the rig-fix poster only when `[aprsd]` is enabled and `post_position` is on.
+
+    Off (the default) builds nothing and makes no network call. It posts what the rig itself
+    reports through the existing rigctld session: no new CAT connection, nothing transmitted.
+    """
+    aprsd = cfg.aprsd
+    if aprsd is None or not aprsd.enabled or not aprsd.post_position:
+        return None
+    # A reading older than the poll period would never be fresh enough to post.
+    max_age = min(max(10.0, 2 * cfg.interval + 1), MAX_FIX_AGE)
+    poster = RigFixPoster(
+        aprsd.url, aprsd.token, aprsd.position_source, aprsd.post_interval, max_fix_age=max_age
+    )
+    poster.start()
+    return poster
+
+
+def _console_note(
+    position: AprsdPosition | None, poster: RigFixPoster | None
+) -> Callable[[], tuple[object, str]] | None:
+    """The console's change-driven note: aprsd's GPS line and the rig-fix post state."""
+    if poster is None:
+        return (lambda: console_update(position.view())) if position is not None else None
+
+    def note() -> tuple[object, str]:
+        key, line = console_note(poster.view())
+        if position is None:
+            return key, line
+        pos_key, pos_line = console_update(position.view())
+        return (pos_key, key), "\n  ".join(t for t in (pos_line, line) if t)
+
+    return note
+
+
 def _run_console(cfg: Config, res: AppResources) -> None:
     """Plain stdout mode: the poll loop, plus aprsd's own-position line when it changes."""
-    position = res.aprsd_position
+    poster = res.rig_fix_poster
     run(
         res.rig,
         res.sinks,
@@ -519,7 +556,8 @@ def _run_console(cfg: Config, res: AppResources) -> None:
         gps_fallback=res.gps_fallback,
         watchdog=cfg.watchdog,
         static_pos=res.static_pos,
-        position_note=(lambda: console_update(position.view())) if position is not None else None,
+        position_note=_console_note(res.aprsd_position, poster),
+        on_rig_fix=poster.offer if poster is not None else None,
     )
 
 
@@ -533,6 +571,8 @@ def _shutdown(res: AppResources) -> None:
         res.aprsd_inbox.stop(wait=1.0)
     if res.aprsd_position:
         res.aprsd_position.stop(wait=1.0)
+    if res.rig_fix_poster:
+        res.rig_fix_poster.stop(wait=1.0)
     if res.dw_client:
         _console.print(f"  [dim]Stopping Direwolf KISS client ({res.dw_client})[/dim]")
         res.dw_client.close()
@@ -605,6 +645,7 @@ def main() -> None:
     aprs_buf, msg_buf = _wire_buffers(sinks, dw_client, beacon_disabled)
     aprsd_buf = MessageBuffer()
     aprsd_inbox, aprsd_send, aprsd_position = _start_aprsd(cfg, sinks, aprsd_buf)
+    rig_fix_poster = _start_rig_fix_poster(cfg)
     if aprsd_inbox is not None:
         msg_buf = aprsd_buf  # aprsd's inbox replaces the Messages panel contents
 
@@ -656,6 +697,7 @@ def main() -> None:
         static_pos=static_pos,
         aprsd_inbox=aprsd_inbox,
         aprsd_position=aprsd_position,
+        rig_fix_poster=rig_fix_poster,
     )
 
     _console.print(Rule("[bold green]Ready ✓[/bold green]", style="green dim"))
@@ -685,6 +727,7 @@ def main() -> None:
                 beacon_disabled=beacon_disabled,
                 aprsd_send=aprsd_send,
                 aprsd_position=aprsd_position,
+                rig_fix_poster=rig_fix_poster,
             )
             app.run(mouse=cfg.mouse)
         else:

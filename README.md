@@ -354,6 +354,45 @@ summary is printed, when the source, fix state, selection or note changes (not a
 ages). Polling uses `[aprsd] poll_interval` (at least 2 s); rigtop only calls aprsd's REST API for
 this and never opens a GPS device itself.
 
+### Posting the radio's own fix to aprsd (optional)
+
+RigTop owns the rigctld session, so it can hand the radio's own GPS fix (for example the IC-705's)
+to aprsd. It is **off by default**:
+
+```toml
+[aprsd]
+enabled = true
+token = "..."
+post_position = true        # default false
+position_source = "ic705"   # the aprsd source name: ^[a-z0-9][a-z0-9_-]{0,31}$
+post_interval = 5           # seconds between posts: 2 to 15 (default 5)
+```
+
+aprsd must have a matching source of `type = "api"` (`[[position.source]] name = "ic705"`, or the
+legacy `[position.ic705] mode = "api"`). RigTop checks GET /v1 for the `position` capability and
+then sends `POST /v1/position` with `{lat, lon, time, source, kind: "local", alt?}`.
+
+- **Only the rig's own fix is posted**: what rigctld's `get_position` returns on the session
+  RigTop already has. Never RigTop's static position, the GPS2IP fallback, or anything from APRS
+  traffic. With no fix nothing is posted, so aprsd's `max_age` (default 30 s) lets the source go
+  stale honestly. Non-finite numbers, out-of-range latitude/longitude and 0,0 are never posted; an
+  altitude outside -1000..100000 m is left out of the post.
+- **`time` is the host's UTC clock when RigTop read the position from the rig** (whole seconds,
+  ending in `Z`). rigctld does not give the GPS time, so it is not the satellite time. aprsd
+  refuses a fix more than its `clock_skew` ahead or older than its `max_age`, so RigTop and aprsd
+  should agree on the clock (same host: they do). A reading older than about 10 s (the poll loop
+  stalled) is not posted.
+- It reposts every `post_interval` seconds while fresh fixes arrive (never faster than 2 s) and
+  posts each reading once. It runs in its own thread, so a slow or dead aprsd never delays the
+  poll loop or the TUI.
+- The state is shown under the GPS source line (and printed in `--console` when it changes):
+  `posting rig fix to aprsd as ic705`, or why not: `aprsd refused: no api-type position source
+  named ic705` (409; retried every minute), `aprsd refused: token rejected`, `aprsd refused the rig
+  fix (invalid_fix)`, `rig fix not posted: aprsd unreachable`. Failures back off up to 60 s and are
+  logged once per change. Coordinates are never logged or shown.
+- It needs no extra CAT connection, transmits nothing and does not beacon. `post_position = true`
+  needs `[aprsd] enabled = true`: with aprsd off, nothing is posted anywhere.
+
 ### TUI title bar badges
 
 | Badge | Colour | Meaning |

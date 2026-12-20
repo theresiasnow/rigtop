@@ -1318,7 +1318,7 @@ class RigtopApp(App[None]):
     }
     PositionLine {
         width: 100%;
-        height: 1;
+        height: auto;  /* a second line shows the rig-fix post state, when enabled */
     }
     RigControlPanel {
         height: 3;
@@ -1445,11 +1445,13 @@ class RigtopApp(App[None]):
         beacon_disabled: bool = False,
         aprsd_send=None,
         aprsd_position=None,
+        rig_fix_poster=None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self._aprsd_send = aprsd_send  # (dest, text) -> SendResult, or None
         self._aprsd_position = aprsd_position  # AprsdPosition (own-position source), or None
+        self._rig_fix = rig_fix_poster  # RigFixPoster (rig fix -> aprsd), or None
         self._rig = rig
         self._sinks = sinks
         self._dw_launcher = dw_launcher
@@ -1495,7 +1497,7 @@ class RigtopApp(App[None]):
             with Vertical(id="station-col"):
                 yield StationPanel(id="station-panel")
                 if self._aprsd_position is not None:
-                    yield PositionLine(self._aprsd_position, id="gps-source")
+                    yield PositionLine(self._aprsd_position, self._rig_fix, id="gps-source")
         yield PropagationPanel(id="prop-panel")
         yield WaterfallPanel(id="waterfall")
         if self._rig is not None:
@@ -1659,6 +1661,8 @@ class RigtopApp(App[None]):
         step. The source is "none" when there is no rig and no other source has a fix.
         """
         pos = rig.get_position() if rig is not None else None
+        if self._rig_fix is not None:
+            self._rig_fix.offer(pos)  # the rig's own answer only, before any fallback
         gps_src = "rig" if rig is not None else "none"
         if pos is None and self._gps_fallback:
             if not self._gps_fallback.connected:
