@@ -20,6 +20,7 @@ log_level = "WARNING" # DEBUG, INFO, WARNING, ERROR (also controls rigctld -v)
 #   att_settable  — false if hamlib can't set ATT on your radio (IC-705: false)
 #   modes         — modes shown in the dropdown (omit unsupported ones)
 #   has_data_modes — false to hide the Data button (for radios without PKT modes)
+#   has_cat        — false for a radio with no CAT/rigctld: rigtop then shows position and APRS only
 
 # ---- Single-rig example (one radio, one [rig] block) ----
 
@@ -84,6 +85,12 @@ ptt_share = false             # true to share PTT port with other apps
 # port         = 4534
 # att_settable = false
 # att_steps    = [0, 3, 6, 9, 12, 15, 18]
+
+# Radio with no CAT control (e.g. behind a Digirig audio interface): no rigctld is started
+# or contacted, and the frequency, mode, meters and rig commands are unavailable.
+# [[rig]]
+# name    = "878UVii+"
+# has_cat = false
 
 # --- Global rigctld fallback (used for any rig without its own [rig.rigctld]) ---
 # Remove this section and add [rig.rigctld] to each [[rig]] block instead,

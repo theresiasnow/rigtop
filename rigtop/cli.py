@@ -40,7 +40,7 @@ _console = Console(highlight=False)
 
 @dataclass
 class AppResources:
-    rig: RigctldSource
+    rig: RigctldSource | None
     sinks: list[PositionSink] = field(default_factory=list)
     launcher: RigctldLauncher | None = None
     dw_launcher: DirewolfLauncher | None = None
@@ -246,6 +246,8 @@ def _start_rigctld(cfg: Config) -> tuple[RigctldLauncher | None, DirewolfBuffer 
 
     Per-rig ``[rig.rigctld]`` takes precedence over the global ``[rigctld]`` block.
     """
+    if not cfg.rig.has_cat:
+        return None, None
     rc = cfg.rig.rigctld or cfg.rigctld
     if rc is None:
         return None, None
@@ -305,8 +307,13 @@ def _make_dw_launcher(
     return launcher, buf
 
 
-def _connect_rig(cfg: Config, launcher: RigctldLauncher | None) -> RigctldSource:
-    """Connect to rigctld; exit on failure."""
+def _connect_rig(cfg: Config, launcher: RigctldLauncher | None) -> RigctldSource | None:
+    """Connect to rigctld; exit on failure. None for a rig with ``has_cat = false``."""
+    if not cfg.rig.has_cat:
+        _console.print(
+            "  [cyan][5/8][/cyan] Rig control [dim]— disabled (has_cat = false, no CAT)[/dim]"
+        )
+        return None
     _console.print(
         f"  [cyan][5/8][/cyan] Connecting to rig"
         f" ([bold]{_esc(cfg.rig.name)}[/bold] @ {cfg.rig.host}:{cfg.rig.port})…"
@@ -327,7 +334,7 @@ def _connect_rig(cfg: Config, launcher: RigctldLauncher | None) -> RigctldSource
 
 def _wire_tui_sink(
     sinks: list[PositionSink],
-    rig: RigctldSource,
+    rig: RigctldSource | None,
     cfg: Config,
     dw_launcher: DirewolfLauncher | None,
     dw_buffer: DirewolfBuffer | None,
@@ -356,10 +363,13 @@ def _wire_tui_sink(
         break
 
 
-def _apply_qsy(cfg: Config, rig: RigctldSource) -> None:
+def _apply_qsy(cfg: Config, rig: RigctldSource | None) -> None:
     """QSY to APRS frequency/mode on startup if [aprs] is enabled."""
     if not (cfg.aprs and cfg.aprs.enabled):
         _console.print("  [cyan][6/8][/cyan] QSY [dim]— skipped (use :aprs on / :packet on)[/dim]")
+        return
+    if rig is None:
+        _console.print("  [cyan][6/8][/cyan] QSY [dim]— skipped (no CAT control)[/dim]")
         return
 
     _console.print(f"  [cyan][6/8][/cyan] QSY → {cfg.aprs.freq:.3f} MHz {cfg.aprs.qsy_mode}…")
@@ -430,8 +440,9 @@ def _start_sinks(
 
 def _shutdown(res: AppResources) -> None:
     _console.print(Rule("[dim]Shutting down[/dim]", style="dim"))
-    _console.print(f"  [dim]Closing rig connection ({res.rig})[/dim]")
-    res.rig.close()
+    if res.rig is not None:
+        _console.print(f"  [dim]Closing rig connection ({res.rig})[/dim]")
+        res.rig.close()
     if res.aprsd_inbox:
         _console.print("  [dim]Stopping aprsd client[/dim]")
         res.aprsd_inbox.stop(wait=1.0)
@@ -520,7 +531,8 @@ def main() -> None:
     # [3/8] rigctld
     launcher, rigctld_buffer = _start_rigctld(cfg)
     if launcher is None:
-        _console.print("  [cyan][3/8][/cyan] rigctld [dim]— skipped (--no-rigctld)[/dim]")
+        why = "has_cat = false" if not cfg.rig.has_cat else "--no-rigctld"
+        _console.print(f"  [cyan][3/8][/cyan] rigctld [dim]— skipped ({why})[/dim]")
 
     # [4/8] Direwolf launcher
     config_dir = args.config.parent if args.config else Path.cwd()
