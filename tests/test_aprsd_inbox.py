@@ -6,12 +6,12 @@ import http.client
 import json
 import threading
 import time
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from pydantic import ValidationError
 
+import rigtop.sources.aprsd as aprsd_module
 from rigtop.config import AprsdConfig, load_config
 from rigtop.sinks.tui import MessageBuffer
 from rigtop.sources.aprsd import (
@@ -43,7 +43,7 @@ class _Server:
         self.info: dict = {
             "api_version": "1",
             "app_version": "0.1.0",
-            "capabilities": ["messages", "routes", "events"],
+            "capabilities": ["messages", "routes"],  # no events: these tests cover polling
         }
         self.status = 200
         self.body: object | None = None
@@ -145,6 +145,22 @@ class TestBuffer:
         assert lines[3].endswith("{10} ✗ rejected")
         assert lines[4].endswith("✗ failed")
         assert lines[5].endswith("SM0ABC> yo")
+
+    @pytest.mark.parametrize("direction", ["in", "out"])
+    def test_service_text_cannot_drive_the_terminal_or_split_the_row(self, direction):
+        b = MessageBuffer()
+        hostile = _msg(
+            "1",
+            direction,
+            "sent",
+            peer="W1AW\x1b[2J",
+            text="hi\x1b]0;pwn\x07\nsecond\rline\ttab\x00\x7f!",
+        )
+        b.replace_from_aprsd([hostile])
+        (line,) = _lines(b)
+        assert not any(c in line for c in "\x1b\x07\n\r\t\x00\x7f")
+        text = "hi0;pwn second line tab!"  # escapes and controls gone, breaks and tabs now spaces
+        assert (f"W1AW> {text}" if direction == "in" else f">W1AW: {text}") in line
 
     def test_bad_timestamp_does_not_crash(self):
         b = MessageBuffer()
@@ -263,7 +279,7 @@ class TestCapabilities:
         info = fetch_info(server.url, TOKEN)
         assert info.api_version == "1"
         assert info.app_version == "0.1.0"
-        assert info.capabilities == {"messages", "routes", "events"}
+        assert info.capabilities == {"messages", "routes"}
 
     def test_info_is_read_before_messages(self, server):
         AprsdInbox(server.url, TOKEN, MessageBuffer()).poll_once()
@@ -418,7 +434,7 @@ class TestFailureIsolation:
         def boom(*a, **k):
             raise http.client.BadStatusLine("garbage")
 
-        monkeypatch.setattr(urllib.request, "urlopen", boom)
+        monkeypatch.setattr(aprsd_module, "_urlopen", boom)
         b = MessageBuffer()
         AprsdInbox(server.url, TOKEN, b).poll_once()  # must not raise
         assert "broken reply" in b._status

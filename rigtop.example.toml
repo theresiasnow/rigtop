@@ -137,7 +137,9 @@ port = 11123            # GPS2IP TCP port
 # enabled = false
 # url = "http://127.0.0.1:8745"
 # token = ""
-# poll_interval = 3     # seconds
+# poll_interval = 3     # seconds. Without the "events" capability: how often the message list
+#                       is polled. With it the panel follows aprsd's event stream instead, and
+#                       this is only the base delay (doubling, capped at 60 s) between retries.
 
 # --- TX Watchdog ---
 # Force PTT off if the radio transmits continuously for too long.

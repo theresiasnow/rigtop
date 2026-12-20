@@ -76,6 +76,13 @@ _APRSD_MARK = {"acked": " ✓", "rejected": " ✗ rejected", "expired": " ✗ no
                  "failed": " ✗ failed"}  # fmt: skip
 
 
+def _clean(text: str) -> str:
+    """One display line from service-supplied text: no escape sequences, no control characters
+    and no line breaks (they would corrupt the terminal or split the row)."""
+    text = _CTRL_RE.sub("", _ANSI_RE.sub("", text))
+    return text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+
 def _aprsd_row(m: dict) -> tuple[str, str, str]:
     """(direction "tx"/"rx", peer, display line) for one aprsd message object."""
     try:
@@ -83,8 +90,9 @@ def _aprsd_row(m: dict) -> tuple[str, str, str]:
         ts = when.strftime("%H:%M:%S")
     except ValueError:
         ts = "--:--:--"
-    peer = str(m.get("peer", "?"))
-    text = str(m.get("text", ""))
+    # Text from the service reaches the terminal: drop escape sequences and control characters.
+    peer = _clean(str(m.get("peer", "?")))
+    text = _clean(str(m.get("text", "")))
     if m.get("direction") == "out":
         tag = f"{{{m['msgno']}}}" if m.get("msgno") else ""
         return "tx", peer, f"{ts}  >{peer}: {text}{tag}{_APRSD_MARK.get(m.get('state'), '')}"
