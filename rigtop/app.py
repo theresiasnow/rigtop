@@ -210,7 +210,7 @@ def run(
     gps_fallback: GpsSource | None = None,
     watchdog: WatchdogConfig | None = None,
     static_pos: Position | None = None,
-    position_note: Callable[[], str] | None = None,
+    position_note: Callable[[], tuple[object, str]] | None = None,
 ) -> None:
     """Main polling loop.
 
@@ -218,8 +218,9 @@ def run(
     If neither has a fix, *static_pos* (from config) is used as last resort.
     Frequency, mode, and meters always come from *rig*.  *rig* is None for a radio
     without CAT control: only position sinks run, and there is no PTT to watch.
-    *position_note* (console mode) returns the one-line own-position source from aprsd; it is
-    printed whenever it changes, and it never carries coordinates.
+    *position_note* (console mode) returns (change key, one-line own-position source from
+    aprsd); the line is printed when the key changes, not on every poll, and it never carries
+    coordinates.
     """
     has_tui = any(_is_tui(s) for s in sinks)
     tui_sink = next((s for s in sinks if _is_tui(s)), None)
@@ -238,14 +239,14 @@ def run(
             print(f"Sink:     {sink}")
         print(f"Poll interval: {interval}s  (Ctrl+C to stop)\n")
 
-    last_note = ""
+    last_key: object = None
     while True:
         try:
             if position_note is not None and not has_tui:
-                note = position_note()
-                if note and note != last_note:
+                key, note = position_note()
+                if note and key != last_key:
                     print(f"  {note}")
-                    last_note = note
+                    last_key = key
             # Watchdog first and independent of GPS: it must see every poll.
             wd_extras: dict = {"ptt": None, "wd_tripped": False, "wd_release_failed": False}
             if rig is not None:

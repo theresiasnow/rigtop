@@ -27,7 +27,12 @@ from textual.worker import get_current_worker
 from rigtop.config import RigConfig
 from rigtop.geo import format_position, maidenhead
 from rigtop.sinks import PositionSink, register_sink
-from rigtop.sinks.position_picker import PositionLine, PositionPicker, unavailable_reason
+from rigtop.sinks.position_picker import (
+    PICKER_KEY,
+    PositionLine,
+    PositionPicker,
+    unavailable_reason,
+)
 from rigtop.sources import Position
 from rigtop.sources.rigctld import optional_read
 from rigtop.watchdog import TxWatchdog
@@ -1407,7 +1412,7 @@ class RigtopApp(App[None]):
         Binding("escape", "clear_input", "Clear", show=False),
         Binding("f1", "show_help", "Help"),
         Binding("colon", "focus_command", "Command"),
-        Binding("f2", "gps_picker", "GPS source"),
+        Binding(PICKER_KEY, "gps_picker", "GPS source"),
     ]
 
     # ── Reactive title badges ──
@@ -2602,7 +2607,13 @@ class RigtopApp(App[None]):
     def action_show_help(self) -> None:
         self._cmd_help()
 
+    @on(PositionLine.Clicked)
+    def _gps_line_clicked(self) -> None:
+        self.action_gps_picker()
+
     def action_gps_picker(self) -> None:
+        if isinstance(self.screen, PositionPicker):
+            return  # already open (F2 or :gps pressed again): never stack a second one
         why = unavailable_reason(self._aprsd_position)
         if why:
             self.notify(why, title="GPS source", severity="warning", markup=False)
