@@ -44,7 +44,7 @@ tests/
 - `resolve_position`, `collect_meters` live in `app.py`; `TxWatchdog` lives in `watchdog.py` (re-exported from `app.py`; sinks import it from `rigtop.watchdog`, never from `rigtop.app`) — use these, don't re-implement
 - Zone lookups always go through `rigtop.zones.lookup(lat, lon)` (cached, offline)
 - Config is loaded once in `cli.main()` — pass values down, don't re-read TOML at runtime
-- Multiple rigs: use `[[rig]]` + `[rig.rigctld]` in TOML; `cfg.select_rig(name)` switches active rig
+- Multiple rigs: use `[[rig]]` + `[rig.rigctld]` (replaces `[rigctld]`) and `[rig.direwolf]` (overlays `[direwolf]`, profile configs as one unit) in TOML; `cfg.select_rig(name)` switches active rig
 - `except A, B:` without `as` is valid on Python 3.14 (PEP 758; this repo requires >=3.14) and catches both; `ruff format` writes it that way, so don't hand-edit it either way. With `as` the tuple needs parentheses: `except (A, B) as e:`
 - Type checker: mypy (not yet enforced on all files)
 

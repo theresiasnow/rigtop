@@ -10,6 +10,7 @@ Sinks: console, tui, wsjtx
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -172,8 +173,12 @@ def _apply_cli_overrides(cfg: Config, args: argparse.Namespace) -> tuple[Config,
     if args.no_rigctld:
         cfg.rigctld = None
         cfg.rig.rigctld = None
-    if args.no_direwolf and cfg.direwolf is not None:
-        cfg.direwolf.install_path = None
+    if args.no_direwolf:
+        if cfg.direwolf is not None:
+            cfg.direwolf.install_path = None
+        for rig in cfg.rigs:
+            if rig.direwolf is not None:
+                rig.direwolf.install_path = None
     if args.no_gps:
         cfg.gps_fallback = None
     if args.no_mouse:
@@ -260,7 +265,7 @@ def _start_rigctld(cfg: Config) -> tuple[RigctldLauncher | None, DirewolfBuffer 
     """
     if not cfg.rig.has_cat:
         return None, None
-    rc = cfg.rig.rigctld or cfg.rigctld
+    rc = cfg.effective_rigctld()
     if rc is None:
         return None, None
 
@@ -299,15 +304,30 @@ def _preload_zones() -> threading.Thread:
     return t
 
 
+def _make_dw_client(cfg: Config) -> DirewolfClient | None:
+    """KISS TCP client for the selected rig's effective Direwolf settings, if configured."""
+    dw_cfg = cfg.effective_direwolf()
+    if dw_cfg is None:
+        return None
+    return DirewolfClient(host=dw_cfg.host, port=dw_cfg.port)
+
+
+def _rig_tag(cfg: Config) -> str:
+    """File-name tag for the selected rig; empty with one rig, which keeps today's names."""
+    if len(cfg.rigs) < 2:
+        return ""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", cfg.rig.name).strip("-").lower() or "rig"
+
+
 def _make_dw_launcher(
     cfg: Config, config_dir: Path
 ) -> tuple[DirewolfLauncher | None, DirewolfBuffer | None]:
     """Create a Direwolf launcher (started on-demand by :aprs / :packet)."""
-    if cfg.direwolf is None or not cfg.direwolf.install_path:
+    dwcfg = cfg.effective_direwolf()
+    if dwcfg is None or not dwcfg.install_path:
         _console.print("  [cyan][4/8][/cyan] Direwolf launcher [dim]— disabled[/dim]")
         return None, None
 
-    dwcfg = cfg.direwolf
     source_configs: dict[str, Path] = {}
     if dwcfg.aprs_config:
         source_configs["aprs"] = Path(dwcfg.aprs_config)
@@ -322,6 +342,9 @@ def _make_dw_launcher(
         source_configs=source_configs,
         stderr_callback=buf.push,
         extra_args=dwcfg.extra_args,
+        strict_profiles=cfg.rig_owns_direwolf_profiles(),
+        kiss_port=dwcfg.port,
+        rig_tag=_rig_tag(cfg),
     )
     return launcher, buf
 
@@ -533,9 +556,7 @@ def main() -> None:
     sinks, disabled_ids = _create_sinks(cfg)
 
     # Wire APRS-IS sink buffers
-    dw_client: DirewolfClient | None = None
-    if cfg.direwolf is not None:
-        dw_client = DirewolfClient(host=cfg.direwolf.host, port=cfg.direwolf.port)
+    dw_client = _make_dw_client(cfg)
     aprs_buf, msg_buf = _wire_buffers(sinks, dw_client, beacon_disabled)
     aprsd_send = None
     aprsd_inbox = None

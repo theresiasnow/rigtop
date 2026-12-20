@@ -93,6 +93,8 @@ ptt_share = false             # true to share PTT port with other apps
 # has_cat = false
 
 # --- Global rigctld fallback (used for any rig without its own [rig.rigctld]) ---
+# A [rig.rigctld] block REPLACES this section for that rig; it does not inherit from it
+# (unlike [rig.direwolf], which overlays [direwolf] key by key).
 # Remove this section and add [rig.rigctld] to each [[rig]] block instead,
 # or use --no-rigctld to connect to a pre-running rigctld instance.
 # [rigctld]
@@ -154,6 +156,20 @@ tx_timeout = 120       # seconds (minimum 10)
 # host = "127.0.0.1"
 # port = 8001           # Direwolf KISS TCP port
 # install_path = "c:\\direwolf"  # set to enable launcher
+#
+# Per-rig override: a [rig.direwolf] block inside a [[rig]] changes only the keys it sets
+# (host, port, install_path, extra_args); the rest come from [direwolf] above.
+# aprs_config and packet_config are the exception: they pick one radio's sound card and PTT,
+# so a rig block that sets either one owns both. A profile it leaves out is not taken from
+# [direwolf] (another radio's config) or from the shared direwolf-<profile>.conf: :aprs on or
+# :packet on for that profile then reports an error. Keep "port" equal to KISSPORT in the
+# config files, or rigtop refuses to start Direwolf. With several [[rig]] blocks the active
+# config is written as direwolf-<rig>-<profile>-active.conf.
+# [[rig]]
+# name = "IC-705"
+# [rig.direwolf]
+# aprs_config   = "c:\\direwolf\\direwolf-aprs-digirig.conf"
+# packet_config = "c:\\direwolf\\direwolf-packet-digirig.conf"
 
 # --- Packet BBS ---
 # Quick QSY to packet BBS frequency via :bbs on / :bbs off in the TUI.
