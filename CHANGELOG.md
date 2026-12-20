@@ -1,3 +1,9 @@
+## v0.16.0 (2026-12-20)
+
+### Feat
+
+- **aprsd**: follow the event stream after the snapshot, resume and resync (#67)
+
 ## v0.15.1 (2026-12-20)
 
 ### Fix
