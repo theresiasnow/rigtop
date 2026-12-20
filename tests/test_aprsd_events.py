@@ -334,6 +334,26 @@ class TestStreamFallback:
         assert inbox.next_delay() == 0.05  # snapshot polling is not slowed down by it
 
 
+class TestBackoffArithmetic:
+    def test_the_retry_hint_does_not_slow_snapshot_backoff(self):
+        inbox = AprsdInbox("http://127.0.0.1:1", TOKEN, RecBuf(), interval=0.05)
+        inbox._retry_hint = 3.0
+        inbox._failures = 1
+        assert inbox.next_delay() == pytest.approx(0.1)  # interval * 2, the hint is for streams
+
+    def test_stream_delay_doubles_is_capped_and_floored_by_the_hint(self):
+        inbox = AprsdInbox("http://127.0.0.1:1", TOKEN, RecBuf(), interval=3.0)
+        delays = []
+        for n in range(1, 8):
+            inbox._stream_failures = n
+            delays.append(inbox._stream_delay())
+        assert delays[:3] == [6.0, 12.0, 24.0]
+        assert max(delays) == aprsd_module._MAX_BACKOFF
+        inbox._stream_failures = 1
+        inbox._retry_hint = 30.0
+        assert inbox._stream_delay() == 30.0
+
+
 class TestReconnect:
     def test_a_stream_that_was_up_and_dropped_goes_stale_then_recovers_and_resumes(
         self, server, running, unstable_is_stable
