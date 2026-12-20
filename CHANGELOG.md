@@ -1,3 +1,14 @@
+## v0.14.0 (2026-12-20)
+
+### Feat
+
+- **config**: support radios without CAT control with has_cat = false (#61)
+- **zones**: look up the country from the city data without importing scipy (#59)
+
+### Fix
+
+- **shutdown**: close the APRS-IS socket before joining and reap a killed rigctld (#60)
+
 ## v0.13.0 (2026-12-19)
 
 ### Feat
