@@ -778,7 +778,9 @@ class TestThreadAndShutdown:
                 p.offer(FIX)  # the poll loop's whole job
             assert time.monotonic() - started < 0.5
         finally:
-            p.stop(wait=0.0)
+            aprsd.post_delay = 0.0
+            p.stop(wait=2.0)  # the worker leaves aprsd's 1.5 s sleep: no thread outlives the test
+            assert not p._thread.is_alive()
 
     def test_run_in_the_console_loop_does_not_wait_for_aprsd(self, aprsd, monkeypatch):
         aprsd.post_delay = 1.5
@@ -795,7 +797,9 @@ class TestThreadAndShutdown:
                 app_module.run(rig, [], once=True, on_rig_fix=p.offer)
             assert time.monotonic() - started < 1.0  # three polls: none waited for aprsd
         finally:
-            p.stop()
+            aprsd.post_delay = 0.0
+            p.stop(wait=2.0)
+            assert not p._thread.is_alive()
 
     def test_stop_twice_and_before_start_are_safe(self, aprsd):
         p = RigFixPoster(aprsd.url, TOKEN, "ic705")
@@ -827,13 +831,15 @@ class TestThreadAndShutdown:
 
     def test_start_twice_runs_one_thread(self, aprsd):
         p = RigFixPoster(aprsd.url, TOKEN, "ic705")
-        before = threading.active_count()
         p.start()
+        first = p._thread
         p.start()
         try:
-            assert threading.active_count() == before + 1
+            assert p._thread is first  # the second start() did not replace or add a thread
+            assert [t for t in threading.enumerate() if t is first] == [first]
         finally:
             p.stop(wait=1.0)
+        assert not first.is_alive()
 
     def test_the_post_goes_through_the_shared_request_path(self, monkeypatch):
         calls = []
@@ -1005,11 +1011,10 @@ class TestCliWiring:
             "rigtop.sources.aprsd._urlopen",
             lambda *a, **k: pytest.fail("no network call when posting is off"),
         )
-        before = threading.active_count()
         assert cli._start_rig_fix_poster(self._cfg()) is None  # no [aprsd] at all
         assert cli._start_rig_fix_poster(self._cfg(enabled=True, token="t")) is None
         assert cli._start_rig_fix_poster(self._cfg(enabled=False, token="t")) is None
-        assert threading.active_count() == before
+        assert [t for t in threading.enumerate() if t.name == "aprsd-rigfix"] == []
 
     def test_enabled_builds_and_starts_the_poster_with_the_configured_values(self, monkeypatch):
         made = []
