@@ -314,12 +314,31 @@ The TUI uses a vim-style command interface. Press `:` to enter command mode.
 | `:beacon` | `[on\|off]` | Enable/disable outgoing APRS-IS position beacon |
 | `:dw` | `[aprs\|bbs]` | Show Direwolf status or switch config profile |
 | `:msg` / `:send` | `CALL text` | Send an APRS message via APRS-IS |
+| `:gps` / `F2` | | Choose the own-position (GPS) source through aprsd (see below) |
 | `:scan` | | Scan LAN for radio services (rigctld, etc.) |
 | `:info` | | Show rig connection info, frequency, mode, grid |
 | `:help` | | Show command list |
 | `:q` / `:quit` | | Exit rigtop |
 
 Press `:` from any pane to jump to the command line (the colon itself is not typed). On the command line `:` is an ordinary character, and a leading `:` in a command (`:msg ...`, `:q`) is accepted. Tab completion is supported. Press `Esc` to cancel.
+
+### GPS source (aprsd)
+
+With `[aprsd]` enabled, a line under the position panel shows which own-position source aprsd is
+using: `GPS source: tbeam · fix · 3s · JO99bc` (source, fix state, age, Maidenhead locator; no
+coordinates). Press `F2` (or `:gps`, or click the line) to choose:
+
+- **Auto**: aprsd uses the best source that has a valid fix, in its preference order.
+- **A named source**: aprsd uses only that source. If it has no fix the line says
+  `pinned: lilygo, no fix`; there is no silent fallback.
+- In Auto, `u` / `d` move the highlighted source up / down in the preference order.
+
+The picker lists every source with its type, state and age. A rejected change shows aprsd's own
+error text. The picker is offered only when aprsd advertises `position_selection`; with an older
+aprsd, or none running, rigtop keeps working and `F2` says why it is unavailable. With
+`--console` only the same one-line summary is printed (when it changes). Polling uses
+`[aprsd] poll_interval` (at least 2 s); rigtop only calls aprsd's REST API for this and never
+opens a GPS device itself.
 
 ### TUI title bar badges
 
