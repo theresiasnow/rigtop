@@ -157,6 +157,9 @@ def _setup_logging(cfg: Config) -> None:
         format="{time:YYYY-MM-DD HH:mm:ss.SSS} {level:<8} | {name} - {message}",
         rotation="5 MB",
         retention=3,
+        # diagnose=True (loguru's default) prints the values of local variables in a traceback,
+        # which would put the aprsd bearer token and APRS-IS passcode in rigtop.log.
+        diagnose=False,
     )
 
 

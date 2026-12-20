@@ -4,19 +4,17 @@ from __future__ import annotations
 
 import http.client
 import json
-import socket
 import threading
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 from loguru import logger
 
 from rigtop.sinks.tui import MessageBuffer
+from rigtop.sources.sse import SseEvent, StreamReader, ascii_int, iter_sse, open_event_stream
 
 _LIMIT = 50
 _API_MAJOR = "1"  # the only API version this client speaks
@@ -25,6 +23,8 @@ _MAX_BACKOFF = 60.0  # seconds; the retry delay never grows past this
 _INFO_TIMEOUT = 3.0
 _EVENTS = "events"  # capability that enables the event stream; without it the inbox polls
 _STREAM_TIMEOUT = 45.0  # aprsd sends a keepalive every 15 s: three missed means a dead stream
+_STREAM_STABLE = 30.0  # a stream that lived this long and then dropped is a real outage
+_RESYNC_MIN_GAP = 1.0  # seconds; a server asking for resyncs faster than this is misbehaving
 
 
 class ApiIncompatibleError(Exception):
@@ -38,6 +38,28 @@ class ApiInfo:
     capabilities: frozenset[str]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """aprsd has no reason to redirect, and urllib would forward the bearer token to wherever
+    a 3xx points (another host included). A redirect is an error instead."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _urlopen(req: urllib.request.Request, timeout: float):
+    return _OPENER.open(req, timeout=timeout)
+
+
+def _status_error(code: int, what: str = "") -> OSError:
+    """The one mapping from an HTTP status to our errors, for polling and streaming alike."""
+    if code in (401, 403):
+        return PermissionError("aprsd rejected the token (check [aprsd] token)")
+    return OSError(f"aprsd {what + ' ' if what else ''}HTTP {code}")
+
+
 def _get_json(url: str, token: str, path: str, timeout: float) -> object:
     """GET *path* and decode JSON. Raises PermissionError, OSError or ValueError."""
     req = urllib.request.Request(
@@ -45,12 +67,10 @@ def _get_json(url: str, token: str, path: str, timeout: float) -> object:
         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen(req, timeout=timeout) as resp:
             return json.load(resp)
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            raise PermissionError("aprsd rejected the token (check [aprsd] token)") from e
-        raise OSError(f"aprsd HTTP {e.code}") from e
+        raise _status_error(e.code) from e
     except urllib.error.URLError as e:
         raise OSError(f"aprsd unreachable: {e.reason}") from e
     except http.client.HTTPException as e:  # truncated or malformed reply
@@ -92,172 +112,15 @@ def fetch_info(url: str, token: str, timeout: float = _INFO_TIMEOUT) -> ApiInfo:
 
 
 def fetch_messages(url: str, token: str, timeout: float = 5.0) -> list[dict]:
-    """GET /v1/messages, oldest first. Raises OSError, ValueError or TypeError on failure."""
+    """GET /v1/messages, oldest first. Raises OSError, ValueError or TypeError on failure.
+
+    (The inbox itself orders by `created`, see AprsdInbox._render, so that snapshots and
+    events share one ordering authority.)"""
     body = _get_json(url, token, f"/v1/messages?limit={_LIMIT}", timeout)
     msgs = body.get("messages") if isinstance(body, dict) else None
     if not isinstance(msgs, list):
         raise TypeError("unexpected aprsd response")
     return [m for m in reversed(msgs) if isinstance(m, dict)]  # API is newest first
-
-
-@dataclass(frozen=True)
-class SseEvent:
-    id: str
-    event: str
-    data: str
-
-
-def iter_sse(resp) -> Iterator[SseEvent | float | None]:
-    """Parse a text/event-stream body (standard library only).
-
-    Yields an SseEvent per dispatched event, a float (seconds) for a `retry:` hint, and None
-    for a line that proves the peer is alive (a `: keepalive` comment or any field line), so
-    the caller can tell a quiet stream from a dead one. Ends when the stream closes.
-    """
-    event, data, last_id = "message", [], ""
-    while True:
-        raw = resp.readline()
-        if not raw:
-            return
-        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-        yield None
-        if line == "":
-            if data:
-                yield SseEvent(last_id, event, "\n".join(data))
-            event, data = "message", []
-            continue
-        if line.startswith(":"):
-            continue
-        name, _, value = line.partition(":")
-        value = value.removeprefix(" ")
-        if name == "event":
-            event = value
-        elif name == "data":
-            data.append(value)
-        elif name == "id" and "\0" not in value:
-            last_id = value
-        elif name == "retry" and value.isdigit():
-            yield int(value) / 1000
-
-
-class StreamReader:
-    """One HTTP/1.1 response read straight off a socket, line by line (standard library only).
-
-    Why not http.client: its buffered reader cannot be woken from another thread on every
-    platform (shutdown() does not wake it on Windows; close() is deferred while it holds a
-    reference), and a read timeout poisons it. Here recv() uses a short timeout, so a stop
-    request is noticed within `poll` seconds everywhere, and a silent peer is declared dead
-    after `idle_limit`. Handles Content-Length-less (close-delimited) and chunked bodies.
-    """
-
-    def __init__(self, sock, stop: threading.Event, idle_limit: float, poll: float = 0.5):
-        self._sock = sock
-        self._stop = stop
-        self._idle_limit = idle_limit
-        self._sock.settimeout(poll)
-        self._raw = bytearray()  # bytes off the wire, not yet decoded
-        self._data = bytearray()  # decoded body bytes
-        self._chunked = False
-        self._chunk_left = -1  # -1: expecting a size line
-        self._eof = False
-        self.status = 0
-        self.headers: dict[str, str] = {}
-
-    def _recv(self) -> bytes:
-        idle_since = time.monotonic()
-        while True:
-            if self._stop.is_set():
-                raise OSError("stopped")
-            try:
-                return self._sock.recv(4096)
-            except TimeoutError:
-                if time.monotonic() - idle_since > self._idle_limit:
-                    raise TimeoutError("aprsd event stream went silent") from None
-
-    def read_head(self) -> None:
-        while b"\r\n\r\n" not in self._raw:
-            if len(self._raw) > 65536:
-                raise OSError("aprsd sent an oversized response header")
-            chunk = self._recv()
-            if not chunk:
-                raise OSError("aprsd closed the connection before answering")
-            self._raw += chunk
-        head, _, rest = bytes(self._raw).partition(b"\r\n\r\n")
-        self._raw = bytearray(rest)
-        lines = head.decode("iso-8859-1").split("\r\n")
-        parts = lines[0].split(" ", 2)
-        if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
-            raise OSError("aprsd sent a broken reply")
-        self.status = int(parts[1])
-        for line in lines[1:]:
-            name, _, value = line.partition(":")
-            self.headers[name.strip().lower()] = value.strip()
-        self._chunked = "chunked" in self.headers.get("transfer-encoding", "").lower()
-
-    def _decode(self) -> bool:
-        """Move complete chunk payloads from _raw to _data. False if more input is needed."""
-        while True:
-            if self._chunk_left == -1:
-                end = self._raw.find(b"\r\n")
-                if end < 0:
-                    return False
-                size = bytes(self._raw[:end]).split(b";", 1)[0].strip()
-                try:
-                    self._chunk_left = int(size, 16)
-                except ValueError:
-                    raise OSError("aprsd sent a malformed chunk") from None
-                del self._raw[: end + 2]
-                if self._chunk_left == 0:
-                    self._eof = True
-                    return True
-            if self._chunk_left > 0:
-                if not self._raw:
-                    return False
-                take = bytes(self._raw[: self._chunk_left])
-                del self._raw[: len(take)]
-                self._data += take
-                self._chunk_left -= len(take)
-                if self._chunk_left > 0:
-                    return False
-            if self._chunk_left == 0:  # the CRLF that closes a chunk
-                if len(self._raw) < 2:
-                    return False
-                del self._raw[:2]
-                self._chunk_left = -1
-                if self._data:
-                    return True
-
-    def readline(self) -> bytes:
-        while True:
-            nl = self._data.find(b"\n")
-            if nl >= 0:
-                line = bytes(self._data[: nl + 1])
-                del self._data[: nl + 1]
-                return line
-            if self._eof:
-                line, self._data = bytes(self._data), bytearray()
-                return line
-            if self._chunked:
-                had = len(self._data)
-                if self._raw and (self._decode() or len(self._data) != had):
-                    continue  # progress: look for a line again before touching the socket
-                if self._eof:
-                    continue
-            elif self._raw:
-                self._data += self._raw
-                self._raw.clear()
-                continue
-            chunk = self._recv()
-            if not chunk:
-                self._eof = True
-                continue
-            self._raw += chunk
-
-    def close(self) -> None:
-        try:
-            self._sock.close()
-        except OSError:
-            pass
 
 
 @dataclass(frozen=True)
@@ -306,7 +169,7 @@ def send_message(url: str, token: str, dest: str, text: str, timeout: float = 10
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout):
+        with _urlopen(req, timeout=timeout):
             pass
     except urllib.error.HTTPError as e:
         return SendResult(False, _error_text(e))
@@ -323,7 +186,9 @@ class AprsdInbox:
     """Background client that keeps *buffer* in step with aprsd's message list.
 
     Never raises into the UI: every failure becomes a status line under the last good
-    messages (marked stale, with its age), and retries back off up to _MAX_BACKOFF.
+    messages (marked stale, with its age), and retries back off up to _MAX_BACKOFF. With the
+    `events` capability it follows GET /v1/events after each snapshot; a stream that cannot
+    be kept up falls back to polling (data stays fresh) and is retried with its own backoff.
     """
 
     def __init__(
@@ -343,11 +208,14 @@ class AprsdInbox:
         self._thread: threading.Thread | None = None
         self.info: ApiInfo | None = None  # set once GET /v1 passed the compatibility check
         self._incompatible: str = ""  # why this aprsd cannot be used, "" when fine
-        self._failures = 0
-        self._last_ok: float | None = None  # monotonic time of the last good snapshot
-        self._msgs: dict[str, dict] = {}  # message id -> message, the snapshot plus events
+        self._failures = 0  # snapshot/poll failures and dropped healthy streams
+        self._last_ok: float | None = None  # monotonic time of the last contact
+        self._msgs: dict[str, dict] = {}  # id -> message: the snapshot plus events, newest _LIMIT
         self._last_id = 0  # highest event id seen or implied by a snapshot rev
-        self._retry_hint = 0.0  # reconnect delay suggested by the server's `retry:` field
+        self._retry_hint = 0.0  # stream reconnect delay suggested by the server's `retry:`
+        self._stream_failures = 0  # streams that failed before proving stable
+        self._stream_retry_at = 0.0  # monotonic time before which no stream is attempted
+        self._last_resync = float("-inf")
         self._stream: StreamReader | None = None  # the open event stream, if any
         self._stream_lock = threading.Lock()
 
@@ -355,8 +223,12 @@ class AprsdInbox:
         """Seconds to wait before the next poll: the interval, doubled per failure, capped."""
         if self._failures == 0:
             return self._interval
-        delay = min(self._interval * 2**self._failures, max(_MAX_BACKOFF, self._interval))
-        return max(delay, min(self._retry_hint, _MAX_BACKOFF))
+        return min(self._interval * 2**self._failures, max(_MAX_BACKOFF, self._interval))
+
+    def _stream_delay(self) -> float:
+        """Seconds before the next stream attempt after a stream that never proved stable."""
+        grown = min(self._interval * 2**self._stream_failures, _MAX_BACKOFF)
+        return max(grown, min(self._retry_hint, _MAX_BACKOFF))
 
     def send(self, dest: str, text: str) -> SendResult:
         """Send through aprsd, unless GET /v1 showed it is not an API we speak."""
@@ -376,8 +248,8 @@ class AprsdInbox:
             self._incompatible = str(e)
             self._fail(str(e))
             return
-        except (OSError, ValueError, TypeError) as e:  # PermissionError is an OSError
-            self._fail(str(e))
+        except (OSError, ValueError, TypeError, RecursionError) as e:  # PermissionError: OSError
+            self._fail(str(e) or type(e).__name__)
             return
         except Exception as e:  # a poller that dies silently is worse than a noisy one
             logger.exception("aprsd poll crashed")
@@ -398,48 +270,50 @@ class AprsdInbox:
         self._render()
 
     def _render(self) -> None:
-        """Show the newest messages, oldest first, in the Messages panel."""
+        """Show the newest messages, oldest first, in the Messages panel.
+
+        This is the one ordering authority: by `created` (ISO 8601 UTC, so the strings sort),
+        then id (UUIDv7, time-ordered). It also bounds the store to the newest _LIMIT.
+        """
         rows = sorted(self._msgs.values(), key=lambda m: (str(m.get("created", "")), str(m["id"])))
-        self._buffer.replace_from_aprsd(rows[-_LIMIT:])
+        if len(rows) > _LIMIT:
+            rows = rows[-_LIMIT:]
+            self._msgs = {str(m["id"]): m for m in rows}
+        self._buffer.replace_from_aprsd(rows)
 
     def _can_stream(self) -> bool:
-        return self.info is not None and _EVENTS in self.info.capabilities
+        return (
+            self.info is not None
+            and _EVENTS in self.info.capabilities
+            and time.monotonic() >= self._stream_retry_at
+        )
 
-    def _open_stream(self) -> StreamReader:
-        parsed = urllib.parse.urlsplit(self._url)
-        host, port = parsed.hostname, parsed.port
-        path = f"{parsed.path.rstrip('/')}/v1/events"
-        # Values that end up in a request header: refuse anything that could add a header.
-        for value in (self._token, path, host or ""):
-            if "\r" in value or "\n" in value:
-                raise ValueError("aprsd url or token contains a line break")
-        secure = parsed.scheme == "https"
-        sock = socket.create_connection((host, port or (443 if secure else 80)), timeout=5.0)
-        if secure:
-            import ssl
-
-            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
-        reader = StreamReader(sock, self._stop, idle_limit=_STREAM_TIMEOUT)
+    def _register_stream(self, reader: StreamReader) -> None:
         with self._stream_lock:
             self._stream = reader
-        authority = f"{host}:{port}" if port else str(host)
-        request = (
-            f"GET {path} HTTP/1.1\r\nHost: {authority}\r\n"
-            f"Authorization: Bearer {self._token}\r\nAccept: text/event-stream\r\n"
-            f"Cache-Control: no-cache\r\nLast-Event-ID: {self._last_id}\r\n"
-            "Connection: close\r\n\r\n"
+
+    def _open_stream(self) -> StreamReader:
+        reader = open_event_stream(
+            self._url,
+            "/v1/events",
+            {
+                "Authorization": f"Bearer {self._token}",
+                "Accept": "text/event-stream",
+                "Cache-Control": "no-cache",
+                "Last-Event-ID": str(self._last_id),
+            },
+            self._stop,
+            _STREAM_TIMEOUT,
+            on_open=self._register_stream,
         )
-        sock.sendall(request.encode("ascii"))
-        reader.read_head()
-        if reader.status in (401, 403):
-            raise PermissionError("aprsd rejected the token (check [aprsd] token)")
         if reader.status != 200:
-            raise OSError(f"aprsd events HTTP {reader.status}")
+            raise _status_error(reader.status, "events")
         if "text/event-stream" not in reader.headers.get("content-type", ""):
             raise OSError("aprsd /v1/events is not an event stream")
         return reader
 
     def _close_stream(self) -> None:
+        """Called by the worker thread, which owns the socket, when a stream is over."""
         with self._stream_lock:
             reader, self._stream = self._stream, None
         if reader is not None:
@@ -447,9 +321,10 @@ class AprsdInbox:
 
     def _follow_events(self) -> None:
         """Read events until the stream ends or fails. Never raises."""
+        opened_at: float | None = None
         try:
             resp = self._open_stream()
-            self._failures = 0  # the stream is up
+            opened_at = time.monotonic()
             self._buffer.set_status("")
             for item in iter_sse(resp):
                 if self._stop.is_set():
@@ -462,23 +337,49 @@ class AprsdInbox:
                     continue
                 self._on_event(item)
             raise OSError("aprsd closed the event stream")
-        except (OSError, ValueError, TypeError, http.client.HTTPException) as e:
-            self._fail(str(e) or type(e).__name__)
+        except (OSError, ValueError, TypeError, RecursionError, http.client.HTTPException) as e:
+            self._stream_ended(opened_at, str(e) or type(e).__name__)
         except Exception as e:  # a follower that dies silently is worse than a noisy one
             logger.exception("aprsd event stream crashed")
-            self._fail(f"aprsd client error ({type(e).__name__})")
+            self._stream_ended(opened_at, f"aprsd client error ({type(e).__name__})")
         finally:
             self._close_stream()
+
+    def _stream_ended(self, opened_at: float | None, reason: str) -> None:
+        if self._stop.is_set():
+            return
+        lived = time.monotonic() - opened_at if opened_at is not None else 0.0
+        if lived >= _STREAM_STABLE:
+            # A healthy stream dropped (aprsd stopped, network gone): live data stops, so show
+            # the stale marker and back off like any other outage.
+            self._stream_failures = 0
+            self._fail(reason)
+            return
+        # The stream never proved stable (stream limit, a proxy that buffers, an endpoint the
+        # server does not really offer). Snapshots still work, so keep polling and try the
+        # stream again later, with its own growing delay; re-read GET /v1 in case it changed.
+        self._stream_failures += 1
+        delay = self._stream_delay()
+        self._stream_retry_at = time.monotonic() + delay
+        self.info = None
+        logger.warning(
+            "aprsd event stream unavailable ({}); polling, retry in {:.0f}s", reason, delay
+        )
 
     def _on_event(self, ev: SseEvent) -> None:
         if ev.event == "resync":
             # The server could not replay everything after our id (history too short, restart,
             # or our id is from the future): list again, then go on from the id it names.
+            now = time.monotonic()
+            if now - self._last_resync < _RESYNC_MIN_GAP:
+                raise OSError("aprsd keeps asking for a resync")
+            self._last_resync = now
             msgs = fetch_messages(self._url, self._token)
-            self._apply_snapshot(msgs, int(ev.id) if ev.id.isdigit() else None)
+            self._apply_snapshot(msgs, ascii_int(ev.id))
             return
-        if ev.id.isdigit():
-            self._last_id = max(self._last_id, int(ev.id))
+        n = ascii_int(ev.id)
+        if n is not None:
+            self._last_id = max(self._last_id, n)
         if ev.event not in ("message.created", "message.updated"):
             return  # route.changed and anything newer: additive, not ours yet
         try:
@@ -488,6 +389,9 @@ class AprsdInbox:
             return
         if not isinstance(msg, dict) or msg.get("id") is None:
             return
+        old = self._msgs.get(str(msg["id"]))
+        if old is not None and 0 < _rev(msg) < _rev(old):
+            return  # a replayed older state must not replace a newer one from a snapshot
         self._msgs[str(msg["id"])] = msg
         self._render()
 
@@ -505,15 +409,18 @@ class AprsdInbox:
 
     def stop(self, wait: float = 0.0) -> None:
         """Ask the worker to stop. A request in flight ends within its own timeout; an open
-        event stream is shut down at once."""
+        event stream is woken at once (the worker closes its own socket)."""
         self._stop.set()
-        self._close_stream()
+        with self._stream_lock:
+            reader = self._stream
+        if reader is not None:
+            reader.wake()
         if wait > 0 and self._thread is not None:
             self._thread.join(wait)
 
     def _run(self) -> None:
         while not self._stop.is_set():
             self.poll_once()  # info + snapshot; also the whole job when events are not offered
-            if self._can_stream() and self._failures == 0 and not self._stop.is_set():
+            if self._failures == 0 and self._can_stream() and not self._stop.is_set():
                 self._follow_events()  # blocks until the stream ends or fails
             self._stop.wait(self.next_delay())
