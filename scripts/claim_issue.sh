@@ -42,7 +42,11 @@
 #                github.com URL of `git remote get-url origin` (no network call)
 #   label        CLAIM_ISSUE_LABEL, else `label` in the conf, else "in progress"
 #   stale_hours  CLAIM_ISSUE_STALE_HOURS, else `stale_hours` in the conf, else 12
-#   race sleep   CLAIM_ISSUE_RACE_SLEEP (seconds, default 2; tests set 0)
+#   race sleep   CLAIM_ISSUE_RACE_SLEEP (seconds, default 2; tests set 0; a number, else exit 1)
+#   foreign repo CLAIM_ISSUE_ALLOW_FOREIGN_REPO=1 lets a WRITE (claim, --release) run with
+#                CLAIM_ISSUE_REPO naming a repo other than a resolvable github.com origin.
+#                Without it that is exit 1 and nothing is written; --status only warns.
+#                A test suite that points CLAIM_ISSUE_REPO at a stub repo must export it.
 # The conf is <repo root>/.claude/claim-issue.conf, the repo being the checkout this
 # script lives in. Optional. One `key = value` per line, `#` comments and blank lines
 # allowed. Only the three keys above are accepted; an unknown key or a line that does
@@ -56,6 +60,17 @@ REPO_RE='^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "claim_issue: $*" >&2; exit 1; }
+
+# Short host name. `hostname -s` is not portable (Git Bash on Windows rejects `-s`), so take the
+# plain name and drop any domain part. Fail closed on an empty name: two hosts that both fell back
+# to a placeholder would share an agent id and the claim could no longer arbitrate between them.
+_short_host() {
+  local h
+  h="$(hostname 2>/dev/null)" || h=""
+  h="${h%%.*}"
+  [[ -n "$h" ]] || die "cannot determine the host name"
+  printf '%s' "$h"
+}
 
 # --- self-test (hermetic: a stub `gh` on PATH, a throwaway git repo, no network) ---
 # Proves each exit code can occur and that repo, label and staleness come from the
@@ -130,13 +145,13 @@ c=json.load(open(f)); c.append({"body":"<!-- agent-claim -->\nagent: "+who,"crea
   }
   _st_run() { # exit code of the copy, with the stub first on PATH and no inherited config
     rm -f "$tmp/st/views" "$tmp/st/comments"
-    env -u CLAIM_ISSUE_REPO -u CLAIM_ISSUE_LABEL -u CLAIM_ISSUE_STALE_HOURS \
+    env -u CLAIM_ISSUE_REPO -u CLAIM_ISSUE_LABEL -u CLAIM_ISSUE_STALE_HOURS -u CLAIM_ISSUE_ALLOW_FOREIGN_REPO \
       PATH="$tmp/bin:$PATH" ST="$tmp/st" CLAIM_ISSUE_RACE_SLEEP=0 "$@" >/dev/null 2>&1
     echo $?
   }
   _st_out() {
     rm -f "$tmp/st/views" "$tmp/st/comments"
-    env -u CLAIM_ISSUE_REPO -u CLAIM_ISSUE_LABEL -u CLAIM_ISSUE_STALE_HOURS \
+    env -u CLAIM_ISSUE_REPO -u CLAIM_ISSUE_LABEL -u CLAIM_ISSUE_STALE_HOURS -u CLAIM_ISSUE_ALLOW_FOREIGN_REPO \
       PATH="$tmp/bin:$PATH" ST="$tmp/st" CLAIM_ISSUE_RACE_SLEEP=0 "$@" 2>/dev/null || true
   }
   _st_check() { # name want got
@@ -145,7 +160,7 @@ c=json.load(open(f)); c.append({"body":"<!-- agent-claim -->\nagent: "+who,"crea
   }
   _st_err() { # stderr of the copy, same environment as _st_run
     rm -f "$tmp/st/views" "$tmp/st/comments"
-    { env -u CLAIM_ISSUE_REPO -u CLAIM_ISSUE_LABEL -u CLAIM_ISSUE_STALE_HOURS \
+    { env -u CLAIM_ISSUE_REPO -u CLAIM_ISSUE_LABEL -u CLAIM_ISSUE_STALE_HOURS -u CLAIM_ISSUE_ALLOW_FOREIGN_REPO \
       PATH="$tmp/bin:$PATH" ST="$tmp/st" CLAIM_ISSUE_RACE_SLEEP=0 "$@" >/dev/null; } 2>&1 || true
   }
   _st_contains() { [[ "$1" == *"$2"* ]] && echo yes || echo no; }
@@ -153,7 +168,7 @@ c=json.load(open(f)); c.append({"body":"<!-- agent-claim -->\nagent: "+who,"crea
   _st_has() { grep -qF -- "$1" "$tmp/st/comments.json" && echo yes || echo no; }
 
   local S="$tmp/repo/scripts/claim_issue.sh" H
-  H="$(hostname -s)"
+  H="$(_short_host)"
   echo "== claim_issue.sh --self-test =="
 
   _st_reset
@@ -193,6 +208,9 @@ c=json.load(open(f)); c.append({"body":"<!-- agent-claim -->\nagent: "+who,"crea
   _st_check "...and the winner still holds it" "HELD	rival@$H" "$(_st_out "$S" --status 5 | sed 's/ (.*//')"
   _st_reset
   _st_check "exit 1: an assign/label failure" 1 "$(ST_EDIT_FAIL=1 _st_run "$S" 5 feat/a)"
+  mkdir -p "$tmp/nohost" && printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/nohost/hostname" && chmod +x "$tmp/nohost/hostname"
+  _st_check "exit 1: no host name to build an agent id from" 1 "$(PATH="$tmp/nohost:$PATH" _st_run "$S" 5 feat/a)"
+  _st_check "...and it says why" yes "$(_st_contains "$(PATH="$tmp/nohost:$PATH" _st_err "$S" 5 feat/a)" "cannot determine the host name")"
   _st_check "...and the claim is withdrawn" yes "$(_st_has "withdraws: feat/a@$H")"
   _st_check "...so it is FREE" FREE "$(_st_out "$S" --status 5 | cut -f1)"
   _st_reset
@@ -250,6 +268,83 @@ c=json.load(open(f)); c.append({"body":"<!-- agent-claim -->\nagent: "+who,"crea
   : > "$tmp/st/calls"
   _st_check "an https origin resolves too" yes "$(_st_run "$S" --status 5 >/dev/null; _st_called "--repo acme/widgets")"
 
+  # --- #14 foreign repo: a write needs the opt-in, --status only warns ---
+  _st_reset
+  _st_check "exit 1: a claim with CLAIM_ISSUE_REPO != origin and no opt-in" 1 "$(_st_run env CLAIM_ISSUE_REPO=env/other "$S" 5 feat/a)"
+  _st_check "...and writes nothing" no "$(_st_called "issue comment")"
+  _st_check "...and makes no gh call at all" 0 "$(wc -l < "$tmp/st/calls" | tr -d ' ')"
+  _st_check "exit 1: a release with CLAIM_ISSUE_REPO != origin and no opt-in" 1 "$(_st_run env CLAIM_ISSUE_REPO=env/other "$S" --release 5 feat/a)"
+  _st_check "...and writes nothing (release)" no "$(_st_called "issue")"
+  _st_check "exit 0: a claim with the opt-in" 0 "$(_st_run env CLAIM_ISSUE_REPO=env/other CLAIM_ISSUE_ALLOW_FOREIGN_REPO=1 "$S" 5 feat/a)"
+  _st_check "...lands on the foreign repo" yes "$(_st_called "--repo env/other")"
+  _st_reset
+  _st_check "exit 1: the opt-in must be exactly 1" 1 "$(_st_run env CLAIM_ISSUE_REPO=env/other CLAIM_ISSUE_ALLOW_FOREIGN_REPO=yes "$S" 5 feat/a)"
+  _st_check "exit 0: a claim with CLAIM_ISSUE_REPO equal to origin needs no opt-in" 0 "$(_st_run env CLAIM_ISSUE_REPO=Acme/Widgets "$S" 5 feat/a)"
+
+  # --- #15 CLAIM_ISSUE_RACE_SLEEP is validated before any write ---
+  _st_reset
+  _st_check "exit 1: a non-numeric RACE_SLEEP" 1 "$(_st_run env CLAIM_ISSUE_RACE_SLEEP=abc "$S" 5 feat/a)"
+  _st_check "...and writes nothing" no "$(_st_called "issue comment")"
+  _st_check "exit 1: a negative RACE_SLEEP" 1 "$(_st_run env CLAIM_ISSUE_RACE_SLEEP=-1 "$S" 5 feat/a)"
+  _st_check "exit 1: an empty-fraction RACE_SLEEP" 1 "$(_st_run env CLAIM_ISSUE_RACE_SLEEP=1. "$S" 5 feat/a)"
+  _st_check "exit 0: a fractional RACE_SLEEP" 0 "$(_st_run env CLAIM_ISSUE_RACE_SLEEP=0.1 "$S" 5 feat/a)"
+
+  # --- #16 release of a FREE or CLOSED issue is a no-op unless the caller's claim is there ---
+  _st_reset
+  _st_check "exit 0: releasing a FREE issue" 0 "$(_st_run "$S" --release 5 feat/a)"
+  _st_check "...writes nothing" no "$(_st_called "issue comment")"
+  _st_check "...and does not touch the label" no "$(_st_called "issue edit")"
+  _st_reset
+  _st_check "exit 0: releasing a CLOSED issue with no claim of ours" 0 "$(ST_STATE=CLOSED _st_run "$S" --release 5 feat/a)"
+  _st_check "...writes nothing (closed)" no "$(_st_called "issue comment")"
+  _st_reset; _st_seed "feat/a@$H" 1
+  _st_check "exit 0: releasing a CLOSED issue carrying our claim" 0 "$(ST_STATE=CLOSED _st_run "$S" --release 5 feat/a)"
+  _st_check "...posts the release" yes "$(_st_has "released")"
+  _st_reset; _st_seed "feat/a@$H" 1
+  _st_check "exit 0: releasing our claim on a PR number still works" 0 "$(ST_KIND="pr" _st_run "$S" --release 5 feat/a)"
+  _st_check "...posts the release (PR)" yes "$(_st_has "released")"
+
+  # --- review fixes ---
+  _st_reset; _st_seed "other@$H" 2; _st_seed "feat/a@$H" 1
+  _st_check "exit 2: CLOSED, our claim behind another's, release" 2 "$(ST_STATE=CLOSED _st_run "$S" --release 5 feat/a)"
+  _st_check "...withdraws our claim" yes "$(_st_has "withdraws: feat/a@$H")"
+  _st_check "...and posts no release" no "$(_st_has "released")"
+  _st_check "exit 0: --status with a bad RACE_SLEEP (read-only)" 0 "$(_st_run env CLAIM_ISSUE_RACE_SLEEP=abc "$S" --status 5)"
+  _st_reset
+  : > "$tmp/st/calls"
+  _st_check "exit 0: releasing a FREE issue reads the issue once, no epoch read" 1 "$(_st_run "$S" --release 5 feat/a >/dev/null; cat "$tmp/st/views")"
+  _st_reset; _st_seed "feat/a@$H" 1
+  _st_check "a CLOSED issue with our claim is reported CLOSED" CLOSED "$(ST_STATE=CLOSED _st_out "$S" --status 5 | cut -f1)"
+  git -C "$tmp/repo" remote set-url origin https://gitlab.example/acme/widgets.git
+  printf 'repo = conf/repo\n' > "$tmp/repo/.claude/claim-issue.conf"
+  _st_check "exit 1: no origin, env repo != conf repo, no opt-in" 1 "$(_st_run env CLAIM_ISSUE_REPO=env/other "$S" 5 feat/a)"
+  _st_check "...and writes nothing (conf)" no "$(_st_called "issue comment")"
+  _st_check "exit 0: ...with the opt-in" 0 "$(_st_run env CLAIM_ISSUE_REPO=env/other CLAIM_ISSUE_ALLOW_FOREIGN_REPO=1 "$S" 5 feat/a)"
+  _st_check "exit 0: --status only warns" 0 "$(_st_run env CLAIM_ISSUE_REPO=env/other "$S" --status 5)"
+  git -C "$tmp/repo" remote set-url origin https://github.com/acme/widgets.git
+  rm -f "$tmp/repo/.claude/claim-issue.conf"
+
+  # --- #17 branch must start with a letter or digit ---
+  _st_reset
+  _st_check "exit 1: a branch that looks like a flag" 1 "$(_st_run "$S" 5 --force)"
+  _st_check "exit 1: a leading-dash branch before --force" 1 "$(_st_run "$S" 5 -x --force)"
+  _st_check "exit 1: a leading-dot branch" 1 "$(_st_run "$S" 5 .hidden)"
+  _st_check "exit 1: a leading-dash branch on release" 1 "$(_st_run "$S" --release 5 --force)"
+  _st_check "...and writes nothing (branch)" no "$(_st_called "issue comment")"
+  _st_check "exit 0: a branch starting with a digit" 0 "$(_st_run "$S" 5 2fix/a)"
+
+  # --- #18 --scope may not carry @, #N or a backtick ---
+  _st_reset
+  _st_check "exit 1: a scope with GH-12" 1 "$(_st_run "$S" 5 feat/a --scope "dup of GH-12")"
+  _st_check "exit 1: a scope with a URL" 1 "$(_st_run "$S" 5 feat/a --scope "https://github.com/o/r/issues/3")"
+  _st_check "exit 1: a scope with an @mention" 1 "$(_st_run "$S" 5 feat/a --scope "ask @someone")"
+  _st_check "exit 1: a scope with #N" 1 "$(_st_run "$S" 5 feat/a --scope "see #12")"
+  # shellcheck disable=SC2016
+  _st_check "exit 1: a scope with a backtick" 1 "$(_st_run "$S" 5 feat/a --scope 'a `b` c')"
+  _st_check "...and writes nothing (scope)" no "$(_st_called "issue comment")"
+  _st_check "exit 0: a plain scope (and a # not before a digit)" 0 "$(_st_run "$S" 5 feat/a --scope "top-3 items only")"
+  _st_check "...and the scope is in the claim" yes "$(_st_has "scope: top-3 items")"
+
   echo "self-test: ${pass} passed, ${fail} failed"
   [[ "$fail" -eq 0 && "$pass" -gt 0 ]]
 }
@@ -303,12 +398,26 @@ _read_conf
 ORIGIN_REPO="$(_repo_from_origin)" || ORIGIN_REPO=""
 # A conf that names a different repo than a github.com origin is a copy-paste from
 # another repo: claims would land on the wrong tracker. The env override is exempt,
-# because it is the test channel (suites point it at a stub repo inside a real checkout).
+# from the die, because it is the test channel, but a write then needs the explicit opt-in below.
 if [[ -n "$CONF_repo" && -n "$ORIGIN_REPO" && "$(_lower "$CONF_repo")" != "$(_lower "$ORIGIN_REPO")" ]]; then
   die ".claude/claim-issue.conf says repo = ${CONF_repo} but origin is ${ORIGIN_REPO}; fix one of them"
 fi
 if [[ -n "${CLAIM_ISSUE_REPO:-}" && -n "$ORIGIN_REPO" && "$(_lower "$CLAIM_ISSUE_REPO")" != "$(_lower "$ORIGIN_REPO")" ]]; then
+  # A write (claim, --release) to a repo other than origin's is how a stray env var puts claims
+  # on the wrong tracker: refuse unless the caller opted in (the test channel). Read-only
+  # --status only warns.
+  if [[ "${1:-}" != "--status" && "${CLAIM_ISSUE_ALLOW_FOREIGN_REPO:-}" != "1" ]]; then
+    die "CLAIM_ISSUE_REPO=${CLAIM_ISSUE_REPO} differs from origin ${ORIGIN_REPO}; nothing was written. Unset it, or set CLAIM_ISSUE_ALLOW_FOREIGN_REPO=1 if that is intended (tests)"
+  fi
   echo "claim_issue: WARNING: CLAIM_ISSUE_REPO=${CLAIM_ISSUE_REPO} overrides origin ${ORIGIN_REPO}" >&2
+fi
+# No origin to compare with: env vs conf is the same stray-override risk, same opt-in.
+if [[ -z "$ORIGIN_REPO" && -n "${CLAIM_ISSUE_REPO:-}" && -n "$CONF_repo" \
+      && "$(_lower "$CLAIM_ISSUE_REPO")" != "$(_lower "$CONF_repo")" ]]; then
+  if [[ "${1:-}" != "--status" && "${CLAIM_ISSUE_ALLOW_FOREIGN_REPO:-}" != "1" ]]; then
+    die "CLAIM_ISSUE_REPO=${CLAIM_ISSUE_REPO} differs from repo = ${CONF_repo} in .claude/claim-issue.conf; nothing was written. Unset one, or set CLAIM_ISSUE_ALLOW_FOREIGN_REPO=1 if that is intended (tests)"
+  fi
+  echo "claim_issue: WARNING: CLAIM_ISSUE_REPO=${CLAIM_ISSUE_REPO} overrides conf repo ${CONF_repo}" >&2
 fi
 REPO="${CLAIM_ISSUE_REPO:-${CONF_repo:-${ORIGIN_REPO}}}"
 [[ -n "$REPO" ]] \
@@ -320,6 +429,8 @@ LABEL="${CLAIM_ISSUE_LABEL:-${CONF_label:-in progress}}"
 # session). Tunable, because a long refactor legitimately outlives a short one.
 STALE_HOURS="${CLAIM_ISSUE_STALE_HOURS:-${CONF_stale_hours:-12}}"
 [[ "$STALE_HOURS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "stale_hours must be a number of hours: ${STALE_HOURS}"
+
+[[ "${1:-}" == "--status" || "$RACE_SLEEP" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "CLAIM_ISSUE_RACE_SLEEP must be a number of seconds: ${RACE_SLEEP}"
 
 command -v gh >/dev/null 2>&1 || die "gh CLI not found"
 command -v python3 >/dev/null 2>&1 || die "python3 not found"
@@ -361,9 +472,7 @@ me, stale_hours = sys.argv[1], float(sys.argv[2])
 
 
 d = json.load(sys.stdin)
-if d.get("state") != "OPEN":
-    print("CLOSED\t")
-    raise SystemExit
+closed = d.get("state") != "OPEN"
 
 epoch = []   # (agent, createdAt) claims of the current epoch, in order
 for c in d.get("comments", []):
@@ -387,6 +496,10 @@ for c in d.get("comments", []):
 
 if len(sys.argv) > 3 and sys.argv[3] == "member":
     print("yes" if any(e[0] == me for e in epoch) else "no")
+    raise SystemExit
+
+if closed:
+    print("CLOSED\t" + (epoch[0][0] if epoch else ""))
     raise SystemExit
 
 holder, when = epoch[0] if epoch else (None, None)
@@ -457,8 +570,8 @@ withdraws: ${agent_id}" >/dev/null && return 0
 # The branch becomes the agent identity and goes into marker comments: an allowlist,
 # so a newline cannot forge an `agent:` or `withdraws:` line.
 _check_branch() {
-  [[ "$1" =~ ^[A-Za-z0-9._/-]+$ ]] \
-    || die "branch may contain only letters, digits and . _ / - : ${1}"
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] \
+    || die "branch must start with a letter or digit and contain only letters, digits and . _ / - : ${1}"
 }
 
 # --- status (read-only; the one reader other tooling should call) ---------
@@ -482,11 +595,26 @@ if [[ "${1:-}" == "--release" ]]; then
   _check_branch "$branch"
   rforce=0
   case "${4:-}" in "") ;; --force) rforce=1 ;; *) die "unknown argument: ${4}" ;; esac
-  agent_id="${branch}@$(hostname -s)"
+  agent_id="${branch}@$(_short_host)"
   verdict="$(_read_verdict "$issue" "$agent_id")"
   status="${verdict%%$'\t'*}"
   holder="${verdict#*$'\t'}"
   case "$status" in
+    FREE)
+      echo "claim_issue: #${issue} is FREE, no claim of ${agent_id} to release -- nothing written."
+      exit 0 ;;
+    CLOSED)
+      # Closed: release only a claim the caller HOLDS (epoch[0]); one behind another agent's is
+      # only withdrawn, like HELD; none at all writes nothing.
+      if [[ "$holder" != "$agent_id" ]]; then
+        if [[ "$(_in_epoch "$issue" "$agent_id")" == "yes" ]]; then
+          _withdraw "release requested while not the holder" \
+            || die "could not post the withdrawal on ${REPO}#${issue}"
+          exit 2
+        fi
+        echo "claim_issue: #${issue} is CLOSED, no claim of ${agent_id} to release -- nothing written."
+        exit 0
+      fi ;;
     HELD|STALE)
       if [[ "$rforce" -eq 0 ]]; then
         echo "claim_issue: #${issue} is held by ${holder}, not by ${agent_id} -- leaving that claim alone." >&2
@@ -536,10 +664,16 @@ while [[ $# -gt 0 ]]; do
 done
 # The scope goes into the comment body: a line break there could add an `agent:` line.
 case "$scope" in *$'\n'*|*$'\r'*) die "--scope must be a single line" ;; esac
+# ...and it is posted to a public thread: an allowlist, so nothing in it can notify a user (@),
+# cross-link (#N, GH-N, a URL: no ':') or break out of the formatting (backtick).
+SCOPE_RE='^[A-Za-z0-9 ,.;()_/+=-]*$'
+if [[ ! "$scope" =~ $SCOPE_RE ]] || [[ "$scope" =~ [Gg][Hh]-[0-9] ]]; then
+  die "--scope may contain only letters, digits, space and , . ; ( ) _ / + = - (no @, #, :, backtick, GH-N): ${scope}"
+fi
 
 # Agent identity: the branch is the most reliable discriminator we have, since
 # every agent gets its own worktree/branch by convention.
-agent_id="${branch}@$(hostname -s)"
+agent_id="${branch}@$(_short_host)"
 
 # --- 1. read existing claims BEFORE touching anything ---------------------
 _refuse_pr "$issue"
