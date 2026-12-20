@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from rich.console import Console
 from rich.markup import escape as _esc
 from rich.rule import Rule
 
+from rigtop import zones
 from rigtop.app import run
 from rigtop.config import Config, SinkConfig, load_config
 from rigtop.direwolf_launcher import DirewolfLauncher
@@ -278,6 +280,13 @@ def _start_rigctld(cfg: Config) -> tuple[RigctldLauncher | None, DirewolfBuffer 
     return launcher, buf
 
 
+def _preload_zones() -> threading.Thread:
+    """Parse the country data in the background so no poll pays for the first lookup."""
+    t = threading.Thread(target=zones.preload, name="zones-preload", daemon=True)
+    t.start()
+    return t
+
+
 def _make_dw_launcher(
     cfg: Config, config_dir: Path
 ) -> tuple[DirewolfLauncher | None, DirewolfBuffer | None]:
@@ -496,6 +505,7 @@ def main() -> None:
     cfg = load_config(args.config)
     cfg, beacon_disabled = _apply_cli_overrides(cfg, args)
     _setup_logging(cfg)
+    _preload_zones()
 
     # [2/8] Sinks
     _console.print("  [cyan][2/8][/cyan] Creating sinks…")

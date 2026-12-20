@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import math
 import sys
+import threading
 from importlib import util as _importlib_util
 from pathlib import Path
 
@@ -536,6 +537,7 @@ _SUBZONE: dict[str, object] = {
 
 _cache: dict[tuple[int, int], dict] = {}
 _country_rows: tuple[_CountryRow, ...] | None = None
+_load_lock = threading.Lock()
 
 
 def _grid_key(lat: float, lon: float) -> tuple[int, int]:
@@ -562,16 +564,11 @@ def _reverse_geocoder_data_path() -> Path | None:
     return None
 
 
-def _load_country_rows() -> tuple[_CountryRow, ...]:
-    global _country_rows
-    if _country_rows is not None:
-        return _country_rows
-
+def _read_country_rows() -> tuple[_CountryRow, ...]:
+    """Parse the city CSV. Missing, unreadable or corrupt data gives an empty tuple."""
     path = _reverse_geocoder_data_path()
     if path is None:
-        _country_rows = ()
-        return _country_rows
-
+        return ()
     rows: list[_CountryRow] = []
     try:
         with path.open("r", encoding="utf-8", newline="") as fh:
@@ -583,11 +580,26 @@ def _load_country_rows() -> tuple[_CountryRow, ...]:
                     rows.append((float(row["lat"]), float(row["lon"]), cc))
                 except KeyError, ValueError:
                     continue
-    except OSError:
-        rows = []
+    except OSError, UnicodeDecodeError, csv.Error:
+        return ()
+    return tuple(rows)
 
-    _country_rows = tuple(rows)
-    return _country_rows
+
+def _load_country_rows() -> tuple[_CountryRow, ...]:
+    """The city rows, parsed once (also on failure) even when threads race to the first use."""
+    global _country_rows
+    rows = _country_rows
+    if rows is not None:
+        return rows
+    with _load_lock:
+        if _country_rows is None:
+            _country_rows = _read_country_rows()
+        return _country_rows
+
+
+def preload() -> None:
+    """Parse the city data now, so the first poll that needs a country does not pay for it."""
+    _load_country_rows()
 
 
 def _nearest_country(lat: float, lon: float) -> str:

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import importlib.machinery
 import sys
+import threading
+import time
+
+import pytest
 
 from rigtop import zones
 
@@ -111,3 +115,82 @@ def test_longitude_is_scaled_by_latitude(tmp_path, monkeypatch):
     spec.submodule_search_locations = [str(pkg)]
     _isolate(monkeypatch, spec=spec)
     assert zones._nearest_country(70.0, 20.0) == "FI"
+
+
+def _csv_spec(tmp_path, content: bytes):
+    pkg = tmp_path / "reverse_geocoder"
+    pkg.mkdir()
+    (pkg / "rg_cities1000.csv").write_bytes(content)
+    spec = importlib.machinery.ModuleSpec("reverse_geocoder", loader=None, is_package=True)
+    spec.submodule_search_locations = [str(pkg)]
+    return spec
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"lat,lon,name,admin1,admin2,cc\n59.3,18.0,Stockholm,,,S\xe9\n",  # not UTF-8
+        b'lat,lon,name,admin1,admin2,cc\n59.3,18.0,"' + b"x" * 200_000 + b'",,,SE\n',
+    ],
+    ids=["invalid-utf8", "csv-field-too-large"],
+)
+def test_a_corrupt_data_file_gives_an_empty_country_and_is_not_reread(
+    tmp_path, monkeypatch, content
+):
+    _isolate(monkeypatch, spec=_csv_spec(tmp_path, content))
+    reads = []
+    real = zones._reverse_geocoder_data_path
+    monkeypatch.setattr(zones, "_reverse_geocoder_data_path", lambda: reads.append(1) or real())
+    assert zones.lookup(59.33, 18.07)["cc"] == ""  # must not raise
+    assert zones.lookup(10.0, 10.0)["cc"] == ""  # a new grid cell
+    assert len(reads) == 1  # the failure is cached, not retried on every poll
+
+
+def test_threads_racing_to_the_first_lookup_parse_the_data_once(tmp_path, monkeypatch):
+    spec = _csv_spec(
+        tmp_path, b"lat,lon,name,admin1,admin2,cc\n59.33258,18.06490,Stockholm,Stockholm,,SE\n"
+    )
+    _isolate(monkeypatch, spec=spec)
+    calls = []
+    real = zones._reverse_geocoder_data_path
+
+    def slow_path():
+        calls.append(1)
+        time.sleep(0.1)  # widen the window in which a second thread would also start parsing
+        return real()
+
+    monkeypatch.setattr(zones, "_reverse_geocoder_data_path", slow_path)
+    barrier = threading.Barrier(6)
+    results = []
+
+    def go():
+        barrier.wait()
+        results.append(zones._nearest_country(59.33, 18.07))
+
+    threads = [threading.Thread(target=go) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert results == ["SE"] * 6
+    assert len(calls) == 1
+
+
+def test_preload_parses_the_data_before_the_first_lookup(tmp_path, monkeypatch):
+    spec = _csv_spec(
+        tmp_path, b"lat,lon,name,admin1,admin2,cc\n59.33258,18.06490,Stockholm,Stockholm,,SE\n"
+    )
+    _isolate(monkeypatch, spec=spec)
+    assert zones._country_rows is None
+    zones.preload()
+    assert zones._country_rows is not None and len(zones._country_rows) == 1
+
+
+def test_cli_preloads_the_zones_in_the_background(monkeypatch):
+    from rigtop import cli
+
+    seen = []
+    monkeypatch.setattr(zones, "preload", lambda: seen.append(threading.current_thread().name))
+    t = cli._preload_zones()
+    t.join(2)
+    assert seen == ["zones-preload"]  # off the calling thread
