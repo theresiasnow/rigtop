@@ -33,7 +33,7 @@ from rigtop.sinks.position_picker import (
     PositionPicker,
     unavailable_reason,
 )
-from rigtop.sources import Position
+from rigtop.sources import Position, rig_own_fix
 from rigtop.sources.rigctld import optional_read
 from rigtop.watchdog import TxWatchdog
 from rigtop.zones import lookup as _zone_lookup
@@ -979,7 +979,7 @@ class StationPanel(Static):
         h, rem = divmod(uptime_s, 3600)
         m, s = divmod(rem, 60)
         lbl("Up")
-        txt.append(f"{h:02d}:{m:02d}:{s:02d}\n", style="dim")
+        txt.append(f"{h:02d}:{m:02d}:{s:02d}", style="dim")  # no trailing newline: no blank row
         self.update(txt)
 
 
@@ -1318,7 +1318,8 @@ class RigtopApp(App[None]):
     }
     PositionLine {
         width: 100%;
-        height: 1;
+        height: 1;  /* PositionLine.__init__ makes it 2 when the rig-fix poster adds a line */
+        overflow: hidden;
     }
     RigControlPanel {
         height: 3;
@@ -1445,11 +1446,13 @@ class RigtopApp(App[None]):
         beacon_disabled: bool = False,
         aprsd_send=None,
         aprsd_position=None,
+        rig_fix_poster=None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self._aprsd_send = aprsd_send  # (dest, text) -> SendResult, or None
         self._aprsd_position = aprsd_position  # AprsdPosition (own-position source), or None
+        self._rig_fix = rig_fix_poster  # RigFixPoster (rig fix -> aprsd), or None
         self._rig = rig
         self._sinks = sinks
         self._dw_launcher = dw_launcher
@@ -1495,7 +1498,7 @@ class RigtopApp(App[None]):
             with Vertical(id="station-col"):
                 yield StationPanel(id="station-panel")
                 if self._aprsd_position is not None:
-                    yield PositionLine(self._aprsd_position, id="gps-source")
+                    yield PositionLine(self._aprsd_position, self._rig_fix, id="gps-source")
         yield PropagationPanel(id="prop-panel")
         yield WaterfallPanel(id="waterfall")
         if self._rig is not None:
@@ -1656,7 +1659,8 @@ class RigtopApp(App[None]):
 
         Same order as ``rigtop.app.resolve_position`` (sinks must not import ``rigtop.app``:
         circular import), plus the throttled gps2ip reconnect the TUI needs. Keep the two in
-        step. The source is "none" when there is no rig and no other source has a fix.
+        step. The source is "none" when there is no rig and no other source has a fix. It only
+        reads: the caller hands the rig's own answer on (``_offer_rig_fix``).
         """
         pos = rig.get_position() if rig is not None else None
         gps_src = "rig" if rig is not None else "none"
@@ -1676,6 +1680,11 @@ class RigtopApp(App[None]):
             gps_src = "static"
         return pos, gps_src
 
+    def _offer_rig_fix(self, pos: Position | None, gps_src: str) -> None:
+        """Tell the aprsd rig-fix poster what the rig itself answered (never a fallback)."""
+        if self._rig_fix is not None:
+            self._rig_fix.offer(rig_own_fix(pos, gps_src))
+
     @staticmethod
     def _position_result(pos: Position | None, gps_src: str, source_label: str) -> dict:
         """The position part of a poll result, shared by the rig and no-rig polls."""
@@ -1688,6 +1697,7 @@ class RigtopApp(App[None]):
     def _do_poll_no_rig(self) -> dict:
         """Poll for a radio without CAT: position only, no PTT, frequency or meters."""
         pos, gps_src = self._pick_position(None)
+        self._offer_rig_fix(pos, gps_src)
         return self._position_result(pos, gps_src, "no-rig")
 
     def _do_poll(self) -> dict:
@@ -1711,6 +1721,7 @@ class RigtopApp(App[None]):
             self.call_from_thread(self._apply_wd_state, dict(wd_data))
             wd_data["wd_event"] = None  # already notified; _apply_data must not repeat it
         pos, gps_src = self._pick_position(rig)
+        self._offer_rig_fix(pos, gps_src)
         result = self._position_result(pos, gps_src, str(rig))
 
         # Optional reads: one slow answer must not discard the whole poll.

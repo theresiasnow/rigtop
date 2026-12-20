@@ -13,7 +13,7 @@ from loguru import logger
 from rigtop.config import WatchdogConfig
 from rigtop.geo import maidenhead
 from rigtop.sinks import PositionSink
-from rigtop.sources import GpsSource, Position
+from rigtop.sources import GpsSource, Position, rig_own_fix
 from rigtop.sources.rigctld import RigctldSource, optional_read
 from rigtop.watchdog import TxWatchdog
 from rigtop.zones import lookup as _zone_lookup
@@ -211,6 +211,7 @@ def run(
     watchdog: WatchdogConfig | None = None,
     static_pos: Position | None = None,
     position_note: Callable[[], tuple[object, str]] | None = None,
+    on_rig_fix: Callable[[Position | None], None] | None = None,
 ) -> None:
     """Main polling loop.
 
@@ -220,7 +221,8 @@ def run(
     without CAT control: only position sinks run, and there is no PTT to watch.
     *position_note* (console mode) returns (change key, one-line own-position source from
     aprsd); the line is printed when the key changes, not on every poll, and it never carries
-    coordinates.
+    coordinates. *on_rig_fix* is told what the rig itself answered for its position each poll
+    (None for no fix; never the fallback or the static position), for posting it to aprsd.
     """
     has_tui = any(_is_tui(s) for s in sinks)
     tui_sink = next((s for s in sinks if _is_tui(s)), None)
@@ -261,6 +263,8 @@ def run(
                 _report_watchdog(wd_extras, has_tui)
 
             pos, gps_src = resolve_position(rig, gps_fallback, static_pos)
+            if on_rig_fix is not None:
+                on_rig_fix(rig_own_fix(pos, gps_src))
             now_str = datetime.datetime.now().strftime("%H:%M:%S")
 
             if pos is not None:

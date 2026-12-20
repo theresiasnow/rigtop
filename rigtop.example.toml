@@ -141,6 +141,19 @@ port = 11123            # GPS2IP TCP port
 #                       is polled. With it the panel follows aprsd's event stream instead, and
 #                       this is only the base delay (doubling, capped at 60 s) between retries.
 #                       The GPS source line/picker (F2) polls at this rate too (minimum 2 s).
+# Post the radio's own fix (rigctld get_position, never the GPS2IP fallback or the static
+# position) to aprsd's POST /v1/position. Off by default; needs enabled = true above and an
+# aprsd source with type = "api" of the same name ([[position.source]], or the legacy
+# [position.ic705] with enabled = true and mode = "api": legacy tables are off unless enabled,
+# else aprsd answers 409). `time` is the host UTC clock when the position was read (rigctld has
+# no GPS time). A reading is posted only while it is at most 10 s old (2 x the poll interval + 1 s
+# if longer, never above 20 s), so aprsd's per-source max_age must be longer than that plus
+# post_interval. Hamlib's position has no fix status: a position that does not change for
+# max(60 s, 12 x post_interval) is taken for a held or manual one and is not posted
+# ("rig position not changing (no GPS lock?), not posting").
+# post_position = false
+# post_source = "ic705"       # the aprsd source name: ^[a-z0-9][a-z0-9_-]{0,31}$
+# post_interval = 5           # seconds between posts, 2 to 15 (aprsd's max_age defaults to 30)
 
 # --- TX Watchdog ---
 # Force PTT off if the radio transmits continuously for too long.

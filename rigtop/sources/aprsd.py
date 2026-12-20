@@ -48,7 +48,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+def _build_opener() -> urllib.request.OpenerDirector:
+    """No redirects and NO proxy: the default ProxyHandler would send the bearer token (and the
+    rig's coordinates) of these loopback requests through HTTP(S)_PROXY or the Windows registry
+    proxy. An empty ProxyHandler turns proxies off whatever the environment says."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+_OPENER = _build_opener()
 
 
 def _urlopen(req: urllib.request.Request, timeout: float):

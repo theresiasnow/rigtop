@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from textual.app import App, ComposeResult
 
     from rigtop.sources.aprsd_position import AprsdPosition, PositionView, SelectResult
+    from rigtop.sources.aprsd_rigfix import RigFixPoster
 
 PICKER_KEY = "f2"
 LABEL = "aprsd GPS:"  # what the status line is called: it is aprsd's own position, not rigtop's
@@ -193,12 +194,19 @@ def unavailable_reason(client: AprsdPosition | None) -> str:
 class PositionLine(Static):
     """One line under the station panel: the active own-position source."""
 
+    HEIGHT = 1
+    HEIGHT_WITH_POSTER = 2
+
     class Clicked(Message):
         """The line was clicked: the app opens the picker (a widget cannot await an action)."""
 
-    def __init__(self, client: AprsdPosition, **kwargs) -> None:
+    def __init__(self, client: AprsdPosition, poster: RigFixPoster | None = None, **kwargs) -> None:
         super().__init__("", **kwargs)
         self._client = client
+        self._poster = poster  # posts the rig's fix to aprsd (opt-in); its state is one more line
+        # A fixed, known height (never `auto`: a long line must not push StationPanel's rows out
+        # of the 12-row top row): the source line, plus the post-state line with a poster.
+        self.styles.height = self.HEIGHT_WITH_POSTER if poster is not None else self.HEIGHT
 
     def on_mount(self) -> None:
         self.set_interval(1.0, self.refresh_line)
@@ -214,6 +222,11 @@ class PositionLine(Static):
         out.append(text, style=style)
         if view.can_select:
             out.append(f"  [{PICKER_KEY.upper()}]", style="dim")
+        if self._poster is not None:
+            fix = self._poster.view()
+            out.append(
+                f"\n {fix.text}", style="dim" if fix.state in ("waiting", "posting") else "yellow"
+            )
         self.update(out)
 
     def on_click(self) -> None:
