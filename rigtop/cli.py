@@ -27,9 +27,11 @@ from rigtop.config import Config, SinkConfig, load_config
 from rigtop.direwolf_launcher import DirewolfLauncher
 from rigtop.rigctld_launcher import RigctldLauncher
 from rigtop.sinks import PositionSink, create_sink
+from rigtop.sinks.position_picker import position_line
 from rigtop.sinks.tui import AprsBuffer, DirewolfBuffer, MessageBuffer
 from rigtop.sources import Position
 from rigtop.sources.aprsd import AprsdInbox
+from rigtop.sources.aprsd_position import AprsdPosition
 from rigtop.sources.direwolf import DirewolfClient
 from rigtop.sources.gps2ip import Gps2ipSource
 from rigtop.sources.rigctld import RigctldSource
@@ -51,6 +53,7 @@ class AppResources:
     gps_fallback: Gps2ipSource | None = None
     static_pos: Position | None = None
     aprsd_inbox: AprsdInbox | None = None
+    aprsd_position: AprsdPosition | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -491,6 +494,8 @@ def _shutdown(res: AppResources) -> None:
     if res.aprsd_inbox:
         _console.print("  [dim]Stopping aprsd client[/dim]")
         res.aprsd_inbox.stop(wait=1.0)
+    if res.aprsd_position:
+        res.aprsd_position.stop(wait=1.0)
     if res.dw_client:
         _console.print(f"  [dim]Stopping Direwolf KISS client ({res.dw_client})[/dim]")
         res.dw_client.close()
@@ -563,6 +568,7 @@ def main() -> None:
     aprs_buf, msg_buf = _wire_buffers(sinks, dw_client, beacon_disabled)
     aprsd_send = None
     aprsd_inbox = None
+    aprsd_position = None
     if cfg.aprsd is not None and cfg.aprsd.enabled:
         # aprsd's inbox replaces the Messages panel contents and `:msg` sends
         # through aprsd instead of rigtop's own APRS-IS sink.
@@ -571,6 +577,10 @@ def main() -> None:
         aprsd_inbox = AprsdInbox(cfg.aprsd.url, cfg.aprsd.token, msg_buf, cfg.aprsd.poll_interval)
         aprsd_send = aprsd_inbox.send
         aprsd_inbox.start()
+        # Own-position source: shown and switchable only if aprsd offers it (checked by the
+        # poller through GET /v1); an old or absent aprsd leaves it unavailable, never fatal.
+        aprsd_position = AprsdPosition(cfg.aprsd.url, cfg.aprsd.token, cfg.aprsd.poll_interval)
+        aprsd_position.start()
 
     # [3/8] rigctld
     launcher, rigctld_buffer = _start_rigctld(cfg)
@@ -619,6 +629,7 @@ def main() -> None:
         gps_fallback=gps_fallback,
         static_pos=static_pos,
         aprsd_inbox=aprsd_inbox,
+        aprsd_position=aprsd_position,
     )
 
     _console.print(Rule("[bold green]Ready ✓[/bold green]", style="green dim"))
@@ -647,6 +658,7 @@ def main() -> None:
                 watchdog=cfg.watchdog,
                 beacon_disabled=beacon_disabled,
                 aprsd_send=aprsd_send,
+                aprsd_position=aprsd_position,
             )
             app.run(mouse=cfg.mouse)
         else:
@@ -659,6 +671,9 @@ def main() -> None:
                 gps_fallback=gps_fallback,
                 watchdog=cfg.watchdog,
                 static_pos=static_pos,
+                position_note=(
+                    (lambda: position_line(aprsd_position.view())) if aprsd_position else None
+                ),
             )
     except KeyboardInterrupt:
         pass

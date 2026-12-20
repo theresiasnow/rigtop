@@ -16,7 +16,7 @@ from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.reactive import reactive
 from textual.suggester import Suggester
@@ -27,6 +27,7 @@ from textual.worker import get_current_worker
 from rigtop.config import RigConfig
 from rigtop.geo import format_position, maidenhead
 from rigtop.sinks import PositionSink, register_sink
+from rigtop.sinks.position_picker import PositionLine, PositionPicker, unavailable_reason
 from rigtop.sources import Position
 from rigtop.sources.rigctld import optional_read
 from rigtop.watchdog import TxWatchdog
@@ -782,6 +783,7 @@ class CommandSuggester(Suggester):
         "q": [],
         "quit": [],
         "scan": [],
+        "gps": [],
     }
 
     def __init__(self) -> None:
@@ -1298,12 +1300,20 @@ class RigtopApp(App[None]):
         height: 100%;
         overflow-y: auto;
     }
-    StationPanel {
+    #station-col {
         width: 1fr;
+        height: 100%;
+    }
+    StationPanel {
+        width: 100%;
         border: round $primary;
         padding: 0 1;
-        height: 100%;
+        height: 1fr;
         overflow-y: auto;
+    }
+    PositionLine {
+        width: 100%;
+        height: 1;
     }
     RigControlPanel {
         height: 3;
@@ -1397,6 +1407,7 @@ class RigtopApp(App[None]):
         Binding("escape", "clear_input", "Clear", show=False),
         Binding("f1", "show_help", "Help"),
         Binding("colon", "focus_command", "Command"),
+        Binding("f2", "gps_picker", "GPS source"),
     ]
 
     # ── Reactive title badges ──
@@ -1428,10 +1439,12 @@ class RigtopApp(App[None]):
         watchdog=None,
         beacon_disabled: bool = False,
         aprsd_send=None,
+        aprsd_position=None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self._aprsd_send = aprsd_send  # (dest, text) -> SendResult, or None
+        self._aprsd_position = aprsd_position  # AprsdPosition (own-position source), or None
         self._rig = rig
         self._sinks = sinks
         self._dw_launcher = dw_launcher
@@ -1474,7 +1487,10 @@ class RigtopApp(App[None]):
         yield Header(show_clock=True)
         with Horizontal(id="top-row"):
             yield RigPanel(id="rig-panel")
-            yield StationPanel(id="station-panel")
+            with Vertical(id="station-col"):
+                yield StationPanel(id="station-panel")
+                if self._aprsd_position is not None:
+                    yield PositionLine(self._aprsd_position, id="gps-source")
         yield PropagationPanel(id="prop-panel")
         yield WaterfallPanel(id="waterfall")
         if self._rig is not None:
@@ -1924,6 +1940,7 @@ class RigtopApp(App[None]):
             "send": self._cmd_msg,
             "info": lambda _: self._cmd_info(),
             "help": lambda _: self._cmd_help(),
+            "gps": lambda _: self.action_gps_picker(),
             "scan": lambda _: self._cmd_scan(),
             "q": lambda _: self.action_quit(),
             "quit": lambda _: self.action_quit(),
@@ -2490,6 +2507,7 @@ class RigtopApp(App[None]):
             "send <CALL> <text>",
             "info",
             "scan",
+            "gps (or F2: GPS source via aprsd)",
             "q",
         )
         self.notify("  ".join(cmds) + "\n':' = command line", title="Commands", timeout=8)
@@ -2583,6 +2601,13 @@ class RigtopApp(App[None]):
 
     def action_show_help(self) -> None:
         self._cmd_help()
+
+    def action_gps_picker(self) -> None:
+        why = unavailable_reason(self._aprsd_position)
+        if why:
+            self.notify(why, title="GPS source", severity="warning", markup=False)
+            return
+        self.push_screen(PositionPicker(self._aprsd_position))
 
     @on(Input.Submitted, "#cmd-input")
     def handle_command(self, event: Input.Submitted) -> None:

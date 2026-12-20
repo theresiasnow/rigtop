@@ -84,11 +84,13 @@ def _rev(m: dict) -> int:
         return 0
 
 
-def fetch_info(url: str, token: str, timeout: float = _INFO_TIMEOUT) -> ApiInfo:
+def fetch_info(
+    url: str, token: str, timeout: float = _INFO_TIMEOUT, needed: str | None = _NEEDED
+) -> ApiInfo:
     """GET /v1 and check it is an API this client can use.
 
-    Raises ApiIncompatibleError for another major version or a missing `messages`
-    capability; OSError, ValueError or TypeError when aprsd cannot be read.
+    Raises ApiIncompatibleError for another major version or a missing *needed*
+    capability (None: any); OSError, ValueError or TypeError when aprsd cannot be read.
     """
     body = _get_json(url, token, "/v1", timeout)
     if not isinstance(body, dict):
@@ -106,8 +108,8 @@ def fetch_info(url: str, token: str, timeout: float = _INFO_TIMEOUT) -> ApiInfo:
         raise ApiIncompatibleError(
             f"aprsd API v{info.api_version} is not supported (rigtop needs v{_API_MAJOR})"
         )
-    if _NEEDED not in info.capabilities:
-        raise ApiIncompatibleError(f"aprsd has no '{_NEEDED}' capability")
+    if needed is not None and needed not in info.capabilities:
+        raise ApiIncompatibleError(f"aprsd has no '{needed}' capability")
     return info
 
 
@@ -129,14 +131,18 @@ class SendResult:
     text: str  # one line for the user
 
 
-def _error_text(e: urllib.error.HTTPError) -> str:
-    """Turn an aprsd error response into one honest line."""
-    code, msg = "", ""
+def error_code_message(e: urllib.error.HTTPError) -> tuple[str, str]:
+    """The `{"error": {"code", "message"}}` of an aprsd error response; ("", "") if unreadable."""
     try:
         err = json.load(e).get("error", {})
-        code, msg = str(err.get("code", "")), str(err.get("message", ""))
+        return str(err.get("code", "")), str(err.get("message", ""))
     except ValueError, AttributeError, OSError:
-        pass
+        return "", ""
+
+
+def _error_text(e: urllib.error.HTTPError) -> str:
+    """Turn an aprsd error response into one honest line."""
+    code, msg = error_code_message(e)
     detail = (f"{code}: {msg}" if code and msg else code or msg or f"HTTP {e.code}")[:200]
     if e.code in (401, 403):
         return "Not sent: aprsd rejected the token (check [aprsd] token)"
