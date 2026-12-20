@@ -449,7 +449,11 @@ class TestShutdown:
         real_close = reader.close
         reader.close = lambda: (closed.append(threading.get_ident()), real_close())[1]
         inbox.stop(wait=3)
-        assert closed == [inbox._thread.ident]  # closed by the worker, not by stop()'s caller
+        # Closed by the worker, never by stop()'s caller. It may close the reader twice: when stop()
+        # lands while the response head is still being read, open_event_stream closes it on its
+        # error path and the worker's finally closes it again (harmless: closing a socket twice).
+        assert closed
+        assert set(closed) == {inbox._thread.ident}
 
     def test_stop_during_the_backoff_wait_still_ends_the_worker(self, server, unstable_is_stable):
         inbox = AprsdInbox(server.url, TOKEN, RecBuf(), interval=30.0)
