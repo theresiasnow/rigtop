@@ -397,6 +397,43 @@ class TestSerialisedChanges:
         assert call.args[0] == "Selection changed" and call.kwargs["severity"] == "information"
         assert running and not picker_back
 
+    def test_closing_before_a_reorder_answer_does_not_touch_the_gone_picker(self, aprsd):
+        aprsd.delay = 0.4
+        client = polled(aprsd)
+
+        async def scenario(app, pilot):
+            await pilot.press("f2")
+            await pilot.pause()
+            await pilot.press("down", "d")  # a reorder: the answer would refill the picker
+            await pilot.press("escape")
+            await until(pilot, lambda: not isinstance(app.screen, PositionPicker))
+            await until(pilot, lambda: app.notify.called)
+            await pilot.pause(0.2)
+            return app.is_running, isinstance(app.screen, PositionPicker)
+
+        running, picker_back = run(client, scenario)  # run_test re-raises an app crash
+        assert running and not picker_back
+        assert aprsd.puts() == [{"mode": "auto", "preference": ["lilygo", "tbeam", "fixed"]}]
+
+    def test_the_change_in_flight_belongs_to_the_app_and_survives_closing_the_picker(self, aprsd):
+        aprsd.delay = 0.4
+        client = polled(aprsd)
+
+        async def scenario(app, pilot):
+            await pilot.press("f2")
+            await pilot.pause()
+            await pilot.press("down", "enter")
+            await until(pilot, lambda: any(w.group == "gps-select" for w in app.workers))
+            await pilot.press("escape")
+            await until(pilot, lambda: not isinstance(app.screen, PositionPicker))
+            (worker,) = [w for w in app.workers if w.group == "gps-select"]
+            cancelled = worker.is_cancelled  # a picker-owned worker dies with the picker
+            await until(pilot, lambda: app.notify.called)
+            return worker.node is app, cancelled
+
+        owned_by_app, cancelled = run(client, scenario)
+        assert owned_by_app and not cancelled
+
     def test_a_worker_that_fails_unexpectedly_is_reported_and_frees_the_picker(
         self, aprsd, monkeypatch
     ):
