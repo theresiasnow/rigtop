@@ -788,6 +788,14 @@ class CommandSuggester(Suggester):
         super().__init__(use_cache=False, case_sensitive=False)
 
     async def get_suggestion(self, value: str) -> str | None:
+        # A leading ":" is optional in a command (see RigtopApp.execute_command): complete the
+        # rest and put the colon back so the ghost text still extends what was typed.
+        if value.startswith(":"):
+            found = self._complete(value[1:])
+            return f":{found}" if found else None
+        return self._complete(value)
+
+    def _complete(self, value: str) -> str | None:
         if not value:
             return None
         parts = value.split()
@@ -1927,7 +1935,7 @@ class RigtopApp(App[None]):
             except OSError as e:  # ConnectionError / TimeoutError from rigctld
                 self.notify(f"rigctld: {e}", title="Rig error", severity="error")
         else:
-            self.notify(f"Unknown command: {cmd}", severity="warning")
+            self.notify(f"Unknown command: {escape(cmd)}", severity="warning")
 
     # ── Command helpers ──────────────────────────────────────────────────────
 
@@ -2580,9 +2588,6 @@ class RigtopApp(App[None]):
     def handle_command(self, event: Input.Submitted) -> None:
         cmd = event.value.strip()
         event.input.clear()
-        if cmd in ("q", "quit"):
-            self.action_quit()
-            return
         if cmd:
             self.execute_command(cmd)
 

@@ -319,7 +319,7 @@ The TUI uses a vim-style command interface. Press `:` to enter command mode.
 | `:help` | | Show command list |
 | `:q` / `:quit` | | Exit rigtop |
 
-Press `:` anywhere in the TUI to jump to the command line (the colon itself is not typed; a leading `:` in a command is also accepted). Tab completion is supported. Press `Esc` to cancel.
+Press `:` from any pane to jump to the command line (the colon itself is not typed). On the command line `:` is an ordinary character, and a leading `:` in a command (`:msg ...`, `:q`) is accepted. Tab completion is supported. Press `Esc` to cancel.
 
 ### TUI title bar badges
 
