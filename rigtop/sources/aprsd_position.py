@@ -36,6 +36,9 @@ from rigtop.sources.aprsd import (
 )
 
 POSITION_CAP = "position"  # a position provider is enabled
+# Shown by every aprsd client that polls position: `position` is advertised only when a source is
+# enabled, so "none enabled" and "aprsd too old" look the same from here.
+NO_POSITION_SOURCE = "aprsd has no position source enabled (or is too old)"
 # aprsd advertises this whenever any ENABLED source exists (legacy tables included), so a
 # server that has `position` without it is an aprsd that cannot switch sources (pre-PR #27).
 SELECTION_CAP = "position_selection"
@@ -260,7 +263,7 @@ class AprsdPosition:
             if POSITION_CAP not in self._caps:
                 # Old aprsd (or no provider enabled): nothing to poll. Look again later,
                 # since aprsd may be upgraded or reconfigured while rigtop runs.
-                self._unavailable("aprsd has no position source configured (or is too old)")
+                self._unavailable(NO_POSITION_SOURCE)
                 return
             status = fetch_position(self._url, self._token)
         except ApiIncompatibleError as e:

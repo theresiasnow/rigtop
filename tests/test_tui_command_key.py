@@ -162,17 +162,31 @@ def test_the_help_text_advertises_the_colon_key():
 
 
 @pytest.mark.parametrize(
-    ("size", "has_rig"), [((120, 30), False), ((120, 40), True), ((100, 24), True)]
+    ("size", "has_rig"),
+    [((120, 30), False), ((120, 40), True), ((120, 50), True), ((100, 24), True)],
 )
-def test_the_command_line_stays_on_screen_in_a_short_terminal(size, has_rig):
-    # The panel stack is taller than a normal window; the command line must not scroll away.
-    async def scenario() -> tuple[object, int]:
+def test_the_command_line_stays_on_screen_when_the_panels_are_taller_than_the_window(size, has_rig):
+    # The stack needs about 52 rows with a rig, so a normal 50-row window overflows too.
+    async def scenario() -> object:
         app = _app(rig=MagicMock() if has_rig else None)
         async with app.run_test(size=size) as pilot:
             await pilot.pause()
-            return app.query_one("#cmd-bar").region, size[1]
+            return app.query_one("#cmd-bar").region
 
-    region, height = asyncio.run(scenario())
+    region = asyncio.run(scenario())
     assert region.height > 0
     assert region.y >= 0
-    assert region.bottom <= height
+    assert region.bottom <= size[1]
+
+
+@pytest.mark.parametrize("size", [(120, 50), (120, 60)])
+def test_the_log_gives_way_to_the_command_line_instead_of_sitting_under_it(size):
+    async def scenario() -> tuple[object, object]:
+        app = _app(rig=MagicMock())
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause()
+            return app.query_one("#dw-log").region, app.query_one("#cmd-bar").region
+
+    log, bar = asyncio.run(scenario())
+    assert log.height > 0
+    assert log.bottom <= bar.y

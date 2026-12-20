@@ -24,7 +24,7 @@ from rigtop.sinks.position_picker import PositionLine
 from rigtop.sinks.tui import RigtopApp
 from rigtop.sources import Position, rig_own_fix
 from rigtop.sources.aprsd import MAX_BACKOFF, AprsdRefused
-from rigtop.sources.aprsd_position import AprsdPosition
+from rigtop.sources.aprsd_position import NO_POSITION_SOURCE, AprsdPosition
 from rigtop.sources.aprsd_rigfix import (
     CLOCK,
     CLOCK_TOLERANCE,
@@ -682,7 +682,7 @@ class TestRefusals:
         p.offer(FIX)
         p.step()
         assert aprsd.posts() == []
-        assert p.view() == FixPostView(REFUSED, "aprsd has no position support (old aprsd?)")
+        assert p.view() == FixPostView(REFUSED, NO_POSITION_SOURCE)
 
     def test_an_incompatible_api_version_is_a_refusal_not_a_crash(self, aprsd, clock):
         aprsd.api_version = "2"
