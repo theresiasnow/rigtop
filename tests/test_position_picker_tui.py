@@ -95,7 +95,7 @@ class TestLine:
 
         text, call = run(polled(aprsd), scenario)
         assert "unavailable" in text and "[F2]" not in text
-        assert "no position capability" in call.args[0]
+        assert "no position source configured" in call.args[0]
 
     def test_position_without_selection_is_read_only(self, aprsd):
         aprsd.capabilities = ["messages", "position"]

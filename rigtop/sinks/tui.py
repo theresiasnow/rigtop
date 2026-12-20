@@ -1391,6 +1391,7 @@ class RigtopApp(App[None]):
         border: round green;
     }
     #cmd-bar {
+        dock: bottom;
         height: 3;
         border: tall $accent;
         background: $panel;

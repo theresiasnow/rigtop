@@ -159,3 +159,20 @@ def test_the_help_text_advertises_the_colon_key():
     app.notify = MagicMock()
     app._cmd_help()
     assert "':'" in app.notify.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    ("size", "has_rig"), [((120, 30), False), ((120, 40), True), ((100, 24), True)]
+)
+def test_the_command_line_stays_on_screen_in_a_short_terminal(size, has_rig):
+    # The panel stack is taller than a normal window; the command line must not scroll away.
+    async def scenario() -> tuple[object, int]:
+        app = _app(rig=MagicMock() if has_rig else None)
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause()
+            return app.query_one("#cmd-bar").region, size[1]
+
+    region, height = asyncio.run(scenario())
+    assert region.height > 0
+    assert region.y >= 0
+    assert region.bottom <= height

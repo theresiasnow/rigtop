@@ -74,7 +74,9 @@ class TestPolling:
         assert v.polled and not v.available and not v.can_select and not v.error
         assert "position" in v.reason
         assert ("GET", "/v1/position", {}) not in aprsd.requests  # capability gates the poll
-        assert unavailable_reason(c).startswith("GPS source: aprsd has no position capability")
+        assert unavailable_reason(c).startswith(
+            "GPS source: aprsd has no position source configured"
+        )
 
     def test_unavailable_state_rechecks_slowly_and_picks_up_an_upgrade(self, aprsd):
         aprsd.capabilities = ["messages"]

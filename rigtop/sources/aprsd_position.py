@@ -260,7 +260,7 @@ class AprsdPosition:
             if POSITION_CAP not in self._caps:
                 # Old aprsd (or no provider enabled): nothing to poll. Look again later,
                 # since aprsd may be upgraded or reconfigured while rigtop runs.
-                self._unavailable("aprsd has no position capability (old aprsd?)")
+                self._unavailable("aprsd has no position source configured (or is too old)")
                 return
             status = fetch_position(self._url, self._token)
         except ApiIncompatibleError as e:
