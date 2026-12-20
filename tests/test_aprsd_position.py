@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-import socket
 import threading
 
 import pytest
@@ -11,8 +10,10 @@ from loguru import logger
 
 from rigtop.sinks.position_picker import (
     console_line,
+    console_update,
     format_age,
     moved,
+    picker_names,
     picker_options,
     position_line,
     unavailable_reason,
@@ -25,7 +26,15 @@ from rigtop.sources.aprsd_position import (
     parse_position,
     put_selection,
 )
-from tests.fake_aprsd_position import LAT, LON, TOKEN, FakePositionAprsd, provider
+from tests.fake_aprsd_position import (
+    LAT,
+    LON,
+    TOKEN,
+    FakePositionAprsd,
+    dead_url,
+    provider,
+    wait_for,
+)
 
 
 @pytest.fixture
@@ -36,14 +45,6 @@ def aprsd():
 
 def client(srv, token=TOKEN, **kw) -> AprsdPosition:
     return AprsdPosition(srv.url, token, **kw)
-
-
-def dead_url() -> str:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return f"http://127.0.0.1:{port}"
 
 
 class TestPolling:
@@ -91,7 +92,7 @@ class TestPolling:
         c.poll_once()
         v = c.view()
         assert v.available and not v.can_select
-        assert position_line(v).startswith("GPS source: tbeam")
+        assert position_line(v).startswith("aprsd GPS: tbeam")
         assert unavailable_reason(c) == (
             "GPS source: this aprsd version cannot switch sources (upgrade aprsd)"
         )
@@ -128,7 +129,7 @@ class TestPolling:
         v = c.view()
         assert v.polled and v.status is None and v.error
         assert "unreachable" in unavailable_reason(c)
-        assert position_line(v).startswith("GPS source: unavailable")
+        assert position_line(v).startswith("aprsd GPS: unavailable")
 
     def test_recovers_after_an_outage(self, aprsd):
         c = client(aprsd)
@@ -173,7 +174,7 @@ class TestPolling:
         aprsd.providers[0]["detail"] = "a\x00b"
         c = client(aprsd)
         c.poll_once()
-        p = c.view().status.providers[0]
+        p = next(p for p in c.view().status.providers if p.name.startswith("tb"))
         assert "\x1b" not in p.name and "\n" not in p.name and len(p.name) <= 64
         assert p.detail == "ab"
 
@@ -239,7 +240,7 @@ class TestSelectionWrites:
         c = client(aprsd)
         c.poll_once()
         r = c.select_pinned("nope")
-        assert not r.ok and r.text == "Not changed: invalid_request: unknown source"
+        assert not r.ok and r.text == "Not changed: invalid_request: source is an unknown source"
 
     def test_409_no_sources(self, aprsd):
         aprsd.put_status, aprsd.put_code = 409, "no_position_sources"
@@ -250,15 +251,19 @@ class TestSelectionWrites:
         assert not r.ok
         assert r.text == "Not changed: no_position_sources: no position sources are configured"
 
-    def test_401_and_405(self, aprsd):
+    def test_401(self, aprsd):
         c = client(aprsd)
         c.poll_once()
         c._token = "wrong"
         r = c.select_auto()
         assert not r.ok and "rejected the token" in r.text
-        c._token = TOKEN
-        aprsd.put_status, aprsd.put_code, aprsd.put_message = 405, "method_not_allowed", "no PUT"
-        assert c.select_auto().text == "Not changed: method_not_allowed: no PUT"
+
+    @pytest.mark.parametrize("body", [b"", b"{}"])
+    def test_an_aprsd_without_the_route_answers_404_and_the_text_falls_back(self, aprsd, body):
+        aprsd.selection_route = False  # an aprsd that predates PUT /v1/position/selection
+        c = client(aprsd)
+        c.poll_once()
+        assert c.select_auto().text == "Not changed: HTTP 404"
 
     def test_failed_put_leaves_the_view_alone(self, aprsd):
         c = client(aprsd)
@@ -272,20 +277,22 @@ class TestSelectionWrites:
     def test_503_storage_unavailable_shows_aprsd_text_and_the_state_is_refetched(self, aprsd):
         c = client(aprsd)
         c.poll_once()
-        aprsd.put_status, aprsd.put_code = 503, "storage_unavailable"
-        aprsd.put_message = "the selection could not be saved; nothing changed"
-        # aprsd's state moves on behind our back (another client): the view must follow GET,
-        # not whatever we assumed before the failed PUT.
-        aprsd.apply({"mode": "pinned", "source": "lilygo"})
-        gets = [m for m, p, _ in aprsd.requests if m == "GET" and p == "/v1/position"]
-        r = c.select_auto()
-        assert not r.ok
-        assert r.text == (
-            "Not changed: storage_unavailable: the selection could not be saved; nothing changed"
-        )
-        after = [m for m, p, _ in aprsd.requests if m == "GET" and p == "/v1/position"]
-        assert len(after) == len(gets) + 1
-        assert c.view().status.selection.pinned == "lilygo"
+        c.start()  # the poller thread does the re-read, nobody else touches poll state
+        try:
+            aprsd.put_status, aprsd.put_code = 503, "storage_unavailable"
+            aprsd.put_message = "the selection could not be saved; nothing changed"
+            # aprsd's state moves on behind our back (another client): the view must follow GET,
+            # not whatever we assumed before the failed PUT.
+            aprsd.apply({"mode": "pinned", "source": "lilygo"})
+            r = c.select_auto()
+            assert not r.ok
+            assert r.text == (
+                "Not changed: storage_unavailable: the selection could not be saved; "
+                "nothing changed"
+            )
+            wait_for(lambda: c.view().status.selection.pinned == "lilygo")  # 3 s poll: forced
+        finally:
+            c.stop(wait=2)
 
     def test_timeout_says_it_may_have_been_applied(self, aprsd):
         aprsd.delay = 1.0
@@ -348,14 +355,14 @@ class TestRendering:
         )  # fmt: skip
 
     def test_active_source_line(self):
-        assert position_line(self._view(), now=100.0) == "GPS source: tbeam · fix · 3s · JO99bc"
+        assert position_line(self._view(), now=100.0) == "aprsd GPS: tbeam · fix · 3s · JO99bc"
 
     def test_age_keeps_counting_between_polls(self):
         assert "· 13s ·" in position_line(self._view(), now=110.0)
 
     def test_static_fix(self):
         v = self._view(selected="fixed", fix_state="static", age_s=None, locator="JO99bc")
-        assert position_line(v, now=100.0) == "GPS source: fixed · fixed · JO99bc"
+        assert position_line(v, now=100.0) == "aprsd GPS: fixed · fixed · JO99bc"
         assert "?" not in position_line(v, now=100.0)
 
     def test_static_provider_in_the_list_says_fixed_not_a_question_mark(self):
@@ -363,13 +370,13 @@ class TestRendering:
             providers=[provider("tbeam"), provider("home", "static", age_s=None)],
             selection={"mode": "auto", "pinned": None, "preference": ["tbeam", "home"]},
         )
-        rows = dict(picker_options(v))
-        assert rows["home"].rstrip().endswith("fixed") and "?" not in rows["home"]
-        assert rows["tbeam"].rstrip().endswith("1s")  # a stream source still shows its age
+        rows = dict(picker_options(v, now=100.0))
+        assert rows["p1"].rstrip().endswith("fixed") and "?" not in rows["p1"]  # home
+        assert rows["p0"].rstrip().endswith("1s")  # a stream source still shows its age
 
     def test_a_streaming_provider_without_an_age_stays_a_question_mark(self):
         v = self._view(providers=[provider("lilygo", state="waiting", age_s=None)])
-        assert dict(picker_options(v))["lilygo"].rstrip().endswith("?")
+        assert dict(picker_options(v, now=100.0))["p0"].rstrip().endswith("?")
 
     def test_the_note_is_parsed_and_tolerated_when_absent(self):
         note = "pinned source 'x' no longer configured; reverted to auto"
@@ -384,13 +391,13 @@ class TestRendering:
         note = "pinned source 'x' no longer configured; reverted to auto"
         sel = {"mode": "auto", "pinned": None, "preference": ["tbeam"], "note": note}
         line = console_line(self._view(selection=sel), now=100.0)
-        assert line == f"GPS source: tbeam · fix · 3s · JO99bc · aprsd: {note}"
-        assert console_line(self._view(), now=100.0) == "GPS source: tbeam · fix · 3s · JO99bc"
+        assert line == f"aprsd GPS: tbeam · fix · 3s · JO99bc · aprsd: {note}"
+        assert console_line(self._view(), now=100.0) == "aprsd GPS: tbeam · fix · 3s · JO99bc"
         assert console_line(PositionView()) == ""
 
     def test_no_position(self):
         v = self._view(selected=None, fix_state="none", age_s=None, locator=None)
-        assert position_line(v, now=100.0) == "GPS source: no position"
+        assert position_line(v, now=100.0) == "aprsd GPS: no position"
 
     def test_pinned_without_fix_is_said_plainly(self):
         v = self._view(
@@ -400,16 +407,17 @@ class TestRendering:
             locator=None,
             selection={"mode": "pinned", "pinned": "lilygo", "preference": []},
         )
-        assert position_line(v, now=100.0) == "GPS source: pinned: lilygo, no fix"
+        assert position_line(v, now=100.0) == "aprsd GPS: pinned: lilygo, no fix"
 
     def test_pinned_with_fix_is_marked(self):
         v = self._view(selection={"mode": "pinned", "pinned": "tbeam", "preference": []})
-        assert position_line(v, now=100.0).startswith("GPS source: tbeam (pinned) · fix")
+        assert position_line(v, now=100.0).startswith("aprsd GPS: tbeam (pinned) · fix")
 
     def test_outage_marker_with_age(self):
         v = self._view()
         v = PositionView(**{**v.__dict__, "error": "aprsd unreachable: x"})
-        assert position_line(v, now=145.0).endswith("aprsd not answering, last seen 45s ago")
+        line = position_line(v, now=145.0)
+        assert line == "aprsd GPS: unknown (aprsd not answering; last: tbeam, 45s ago)"
 
     def test_nothing_before_the_first_poll(self):
         assert position_line(PositionView()) == ""
@@ -421,7 +429,8 @@ class TestRendering:
 
     def test_picker_lists_auto_then_every_provider_in_preference_order(self):
         rows = picker_options(self._view())
-        assert [oid for oid, _ in rows] == ["__auto__", "tbeam", "lilygo"]
+        assert [oid for oid, _ in rows] == ["auto", "p0", "p1"]
+        assert list(picker_names(self._view()).values()) == ["tbeam", "lilygo"]
         assert rows[0][1].startswith("● Auto")
         assert "active" in rows[1][1] and "nmea-tcp" in rows[1][1] and "fix" in rows[1][1]
         assert "disconnected" in rows[2][1]
@@ -429,8 +438,8 @@ class TestRendering:
     def test_picker_marks_the_pinned_source_not_auto(self):
         v = self._view(selection={"mode": "pinned", "pinned": "lilygo", "preference": []})
         rows = dict(picker_options(v))
-        assert rows["__auto__"].startswith("  ")
-        assert "pinned" in rows["lilygo"] and "pinned" not in rows["tbeam"]
+        assert rows["auto"].startswith("  ")
+        assert "pinned" in rows["p1"] and "pinned" not in rows["p0"]  # lilygo, tbeam
 
     def test_moved(self):
         assert moved(["a", "b", "c"], "b", -1) == ["b", "a", "c"]
@@ -475,13 +484,13 @@ class TestConsoleMode:
     def test_prints_the_active_source_line_without_coordinates(self, aprsd, monkeypatch, capsys):
         c = client(aprsd)
         c.poll_once()
-        self._run(monkeypatch, lambda: position_line(c.view()))
+        self._run(monkeypatch, lambda: console_update(c.view()))
         out = capsys.readouterr().out
-        assert "  GPS source: tbeam · fix" in out
-        (line,) = [ln for ln in out.splitlines() if "GPS source" in ln]
+        assert "  aprsd GPS: tbeam · fix" in out
+        (line,) = [ln for ln in out.splitlines() if "aprsd GPS" in ln]
         assert str(LAT) not in line and str(LON) not in line  # the line itself: no coordinates
 
     def test_prints_nothing_before_the_first_poll(self, monkeypatch, capsys):
         c = AprsdPosition("http://x", "t")
-        self._run(monkeypatch, lambda: position_line(c.view()))
-        assert "GPS source" not in capsys.readouterr().out
+        self._run(monkeypatch, lambda: console_update(c.view()))
+        assert "aprsd GPS" not in capsys.readouterr().out

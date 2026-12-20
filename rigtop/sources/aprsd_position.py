@@ -5,6 +5,9 @@ reads `GET /v1/position` and writes `PUT /v1/position/selection` through the sam
 helpers as the inbox (bearer token, no redirects, one error mapping). It never opens a GPS or
 serial device and never talks to a database.
 
+This changes aprsd's own position only; rigtop's APRS-IS beacon and its NMEA/gpsd/WSJT-X
+outputs keep using rigtop's own position (rigctld → GPS2IP → static).
+
 Coordinates are sensitive: `PositionStatus` has no lat/lon/alt field, so they cannot reach a
 log line or a panel from here. Only the source name, fix state, age and Maidenhead locator
 are kept.
@@ -12,24 +15,24 @@ are kept.
 
 from __future__ import annotations
 
-import json
 import math
 import re
 import threading
 import time
-import urllib.error
-import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from loguru import logger
 
 from rigtop.sources.aprsd import (
-    _MAX_BACKOFF,
+    MAX_BACKOFF,
     ApiIncompatibleError,
-    _get_json,
-    _urlopen,
-    error_code_message,
+    AprsdRefused,
+    AprsdUncertain,
+    AprsdUnreachable,
+    backoff_delay,
     fetch_info,
+    get_json,
+    request_json,
 )
 
 POSITION_CAP = "position"  # a position provider is enabled
@@ -42,6 +45,8 @@ MIN_INTERVAL = 2.0  # seconds; this poller never asks aprsd more often than that
 _FIX_STATES = frozenset({"fix", "static", "none"})
 _LOCATOR = re.compile(r"[A-Ra-r]{2}\d{2}(?:[A-Xa-x]{2}(?:\d{2}(?:[A-Xa-x]{2})?)?)?")
 _MAX_TEXT = 64
+_MAX_ITEMS = 32  # providers and preference entries that are ever read from one reply
+SELECT_UNKNOWN_TEXT = "aprsd client error: the selection may have been applied"
 
 
 def _clean(value: object, limit: int = _MAX_TEXT) -> str:
@@ -54,7 +59,11 @@ def _clean(value: object, limit: int = _MAX_TEXT) -> str:
 def _age(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value) if math.isfinite(value) and value >= 0 else None
+    try:
+        age = float(value)
+    except OverflowError:  # an int too large for a float
+        return None
+    return age if math.isfinite(age) and age >= 0 else None
 
 
 @dataclass(frozen=True)
@@ -113,23 +122,28 @@ def parse_position(body: object) -> PositionStatus:
     sel = sel if isinstance(sel, dict) else {}
     mode = sel.get("mode") if sel.get("mode") in ("auto", "pinned") else "auto"
     pref = sel.get("preference")
+    names = (_clean(n) for n in (pref[:_MAX_ITEMS] if isinstance(pref, list) else []))
     selection = Selection(
         mode=mode,
         pinned=_clean(sel.get("pinned")) or None,
-        preference=tuple(n for n in map(_clean, pref if isinstance(pref, list) else []) if n),
+        preference=tuple(dict.fromkeys(n for n in names if n)),  # each name once, in order
         note=_clean(sel.get("note"), 160) or None,
     )
-    providers = body.get("providers")
-    parsed = map(_parse_provider, providers) if isinstance(providers, list) else ()
+    raw_providers = body.get("providers")
+    by_name: dict[str, Provider] = {}
+    for raw in raw_providers[:_MAX_ITEMS] if isinstance(raw_providers, list) else ():
+        p = _parse_provider(raw)
+        if p is not None:
+            by_name.setdefault(p.name, p)  # a repeated name keeps its first entry
     fix_state = body.get("fix_state")
     locator = body.get("locator")
     return PositionStatus(
         selected=_clean(body.get("selected")) or None,
-        fix_state=fix_state if fix_state in _FIX_STATES else "none",
+        fix_state=fix_state if isinstance(fix_state, str) and fix_state in _FIX_STATES else "none",
         age_s=_age(body.get("age_s")),
         locator=locator if isinstance(locator, str) and _LOCATOR.fullmatch(locator) else None,
         selection=selection,
-        providers=tuple(p for p in parsed if p is not None),
+        providers=tuple(by_name.values()),
     )
 
 
@@ -150,53 +164,49 @@ class PositionView:
 class SelectResult:
     ok: bool
     text: str  # one line for the user
+    fix_state: str | None = None  # of the status aprsd returned with a successful change
 
 
 def fetch_position(url: str, token: str, timeout: float = 5.0) -> PositionStatus:
     """GET /v1/position. Raises PermissionError/OSError, ValueError or TypeError on failure."""
-    return parse_position(_get_json(url, token, "/v1/position", timeout))
+    return parse_position(get_json(url, token, "/v1/position", timeout))
 
 
-def _put_error_text(e: urllib.error.HTTPError) -> str:
-    code, msg = error_code_message(e)
-    if e.code in (401, 403):
+def _put_error_text(e: AprsdRefused) -> str:
+    if e.status in (401, 403):
         return "Not changed: aprsd rejected the token (check [aprsd] token)"
-    detail = _clean(f"{code}: {msg}" if code and msg else code or msg, 200)
-    return f"Not changed: {detail or f'HTTP {e.code}'}"
+    detail = _clean(f"{e.code}: {e.message}" if e.code and e.message else e.code or e.message, 200)
+    return f"Not changed: {detail or f'HTTP {e.status}'}"
 
 
 def put_selection(
     url: str, token: str, payload: dict, timeout: float = 10.0
 ) -> tuple[SelectResult, PositionStatus | None]:
-    """PUT /v1/position/selection. Never raises; says exactly what happened."""
-    req = urllib.request.Request(
-        f"{url.rstrip('/')}/v1/position/selection",
-        data=json.dumps(payload).encode(),
-        method="PUT",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
+    """PUT /v1/position/selection. Never raises; says exactly what happened.
+
+    Once the request has been sent, every outcome that is not an answer from aprsd (timeout,
+    lost connection, broken reply) says the selection *may have been applied*.
+    """
     try:
-        with _urlopen(req, timeout=timeout) as resp:
-            body = json.load(resp)
-    except urllib.error.HTTPError as e:
+        body = request_json(
+            "PUT", url, token, "/v1/position/selection", payload, timeout, lenient=True
+        )
+    except AprsdRefused as e:
         return SelectResult(False, _put_error_text(e)), None
-    except urllib.error.URLError as e:
+    except AprsdUnreachable as e:
         return SelectResult(False, f"Not changed: aprsd unreachable ({e.reason})"), None
-    except TimeoutError:
-        text = "aprsd did not answer in time: the selection may have been applied"
+    except AprsdUncertain as e:
+        if e.timed_out:
+            text = "aprsd did not answer in time: the selection may have been applied"
+        else:
+            text = f"aprsd connection lost: the selection may have been applied ({e})"
         return SelectResult(False, text), None
-    except ValueError:  # 200 with a body we cannot read: the change itself went through
-        return SelectResult(True, "Selection changed"), None
-    except OSError as e:
-        text = f"aprsd connection lost: the selection may have been applied ({e})"
-        return SelectResult(False, text), None
+    except Exception as e:  # nothing from aprsd may take the TUI down; no body, no coordinates
+        logger.warning("aprsd selection failed unexpectedly ({})", type(e).__name__)
+        return SelectResult(False, SELECT_UNKNOWN_TEXT), None
     try:
-        status = parse_position(body)
-    except TypeError:
+        status = parse_position(body)  # None (an unreadable 2xx body) is a TypeError
+    except Exception:  # the change itself went through; only the reply is unusable
         return SelectResult(True, "Selection changed"), None
     return SelectResult(True, "Selection changed"), status
 
@@ -205,7 +215,7 @@ class AprsdPosition:
     """Background poller for the own-position source, plus the selection writer.
 
     Never raises into the UI: a failure keeps the last good reading, marks it stale and backs
-    off up to _MAX_BACKOFF. It asks `GET /v1/position` only while aprsd advertises `position`;
+    off up to MAX_BACKOFF. It asks `GET /v1/position` only while aprsd advertises `position`;
     an old aprsd or a missing capability is a plain "unavailable" state, not an error.
     """
 
@@ -230,16 +240,15 @@ class AprsdPosition:
         self._idle = False  # aprsd answered but has nothing to poll: re-check slowly
         self._gen = 0  # bumped by every selection, so a poll that began earlier is dropped
         self._lock = threading.Lock()  # serialises PUTs against poll results
+        self._wake = threading.Event()  # set by stop() and request_refresh(): poll now
 
     def view(self) -> PositionView:
         return self._view
 
     def next_delay(self) -> float:
         if self._idle:
-            return max(_MAX_BACKOFF, self._interval)
-        if self._failures == 0:
-            return self._interval
-        return min(self._interval * 2**self._failures, max(_MAX_BACKOFF, self._interval))
+            return max(MAX_BACKOFF, self._interval)
+        return backoff_delay(self._interval, self._failures)
 
     def poll_once(self) -> None:
         """One attempt. Never raises."""
@@ -282,6 +291,7 @@ class AprsdPosition:
             )
 
     def _unavailable(self, reason: str) -> None:
+        reason = _clean(reason, 200)  # reason text may come from aprsd
         self._caps = None  # re-read GET /v1 next time
         self._failures = 0
         self._idle = True
@@ -289,6 +299,7 @@ class AprsdPosition:
             self._view = PositionView(polled=True, reason=reason)
 
     def _fail(self, reason: str) -> None:
+        reason = _clean(reason, 200) or "aprsd error"  # reason text may come from aprsd
         logger.debug("aprsd position poll failed: {}", reason)
         if self._stop.is_set():
             return
@@ -321,22 +332,32 @@ class AprsdPosition:
         view = self._view
         if not view.can_select:
             return SelectResult(False, f"Not changed: {view.reason or 'selection unavailable'}")
-        result, status = self._put(self._url, self._token, payload)
-        if status is None and not self._stop.is_set():
-            # Refused, unreadable or unanswered: the real state is whatever aprsd says now,
-            # not what we assume. Ask (we are on the worker thread; poll_once never raises).
-            self.poll_once()
-        elif status is not None and not self._stop.is_set():
-            with self._lock:
-                self._gen += 1
-                self._view = PositionView(
-                    polled=True,
-                    available=True,
-                    can_select=True,
-                    status=status,
-                    fetched_at=self._clock(),
-                )
-        return result
+        try:
+            result, status = self._put(self._url, self._token, payload)
+        except Exception as e:  # last resort: a failing writer must not reach the UI
+            logger.warning("aprsd selection failed unexpectedly ({})", type(e).__name__)
+            result, status = SelectResult(False, SELECT_UNKNOWN_TEXT), None
+        if self._stop.is_set():
+            return result
+        if status is None:
+            # Refused, unreadable or unanswered: the real state is whatever aprsd says now, not
+            # what we assume. The poller thread (the only one that touches poll state) asks.
+            self.request_refresh()
+            return result
+        with self._lock:
+            self._gen += 1
+            self._view = PositionView(
+                polled=True,
+                available=True,
+                can_select=True,
+                status=status,
+                fetched_at=self._clock(),
+            )
+        return replace(result, fix_state=status.fix_state)
+
+    def request_refresh(self) -> None:
+        """Ask the poller thread to read aprsd now instead of when its delay is up."""
+        self._wake.set()
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="aprsd-position", daemon=True)
@@ -344,10 +365,12 @@ class AprsdPosition:
 
     def stop(self, wait: float = 0.0) -> None:
         self._stop.set()
+        self._wake.set()
         if wait > 0 and self._thread is not None:
             self._thread.join(wait)
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            self._wake.clear()  # a refresh asked for while polling stays set for the wait below
             self.poll_once()
-            self._stop.wait(self.next_delay())
+            self._wake.wait(self.next_delay())

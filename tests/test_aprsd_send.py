@@ -135,6 +135,14 @@ class TestSend:
         r = send_message(url, TOKEN, "W1AW", "x", timeout=2)
         assert not r.ok and r.text.startswith("Not sent") and "unreachable" in r.text
 
+    def test_a_201_with_a_hostile_body_is_still_sent(self, server):
+        server.body = b"[" * 100_000  # deep enough to blow the JSON parser's recursion limit
+        assert send_message(server.url, TOKEN, "W1AW", "x").ok
+
+    def test_a_201_with_an_oversized_body_is_still_sent(self, server):
+        server.body = b" " * (1 << 20)
+        assert send_message(server.url, TOKEN, "W1AW", "x").ok
+
     def test_timeout_does_not_claim_not_sent(self, server):
         server.delay = 1.0
         r = send_message(server.url, TOKEN, "W1AW", "x", timeout=0.2)
