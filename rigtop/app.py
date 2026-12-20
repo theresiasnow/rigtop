@@ -28,14 +28,15 @@ def _is_tui(sink: PositionSink) -> bool:
 
 
 def resolve_position(
-    rig: RigctldSource,
+    rig: RigctldSource | None,
     gps_fallback: GpsSource | None,
     static_pos: Position | None,
 ) -> tuple[Position | None, str]:
     """Return the best available position and its source label."""
-    pos = rig.get_position()
-    if pos is not None:
-        return pos, "rig"
+    if rig is not None:
+        pos = rig.get_position()
+        if pos is not None:
+            return pos, "rig"
     if gps_fallback is not None:
         pos = gps_fallback.get_position()
         if pos is not None:
@@ -50,9 +51,11 @@ def resolve_position(
 # ---------------------------------------------------------------------------
 
 
-def collect_meters(rig: RigctldSource) -> dict[str, float]:
-    """Poll all rig meters and return a flat dict."""
+def collect_meters(rig: RigctldSource | None) -> dict[str, float]:
+    """Poll all rig meters and return a flat dict (empty without a rig)."""
     m: dict[str, float] = {}
+    if rig is None:
+        return m
     strength = optional_read(rig.get_strength)
     if strength is not None:
         m["STRENGTH"] = strength
@@ -198,7 +201,7 @@ def _report_watchdog(wd_extras: dict, has_tui: bool) -> None:
 
 
 def run(
-    rig: RigctldSource,
+    rig: RigctldSource | None,
     sinks: list[PositionSink],
     interval: float = 2.0,
     once: bool = False,
@@ -211,7 +214,8 @@ def run(
 
     GPS is read from *rig* first.  If no fix, *gps_fallback* is tried.
     If neither has a fix, *static_pos* (from config) is used as last resort.
-    Frequency, mode, and meters always come from *rig*.
+    Frequency, mode, and meters always come from *rig*.  *rig* is None for a radio
+    without CAT control: only position sinks run, and there is no PTT to watch.
     """
     has_tui = any(_is_tui(s) for s in sinks)
     tui_sink = next((s for s in sinks if _is_tui(s)), None)
@@ -223,7 +227,7 @@ def run(
     wd = TxWatchdog(watchdog)
 
     if not has_tui:
-        print(f"Rig:      {rig}")
+        print(f"Rig:      {rig if rig is not None else 'none (no CAT control)'}")
         if gps_fallback:
             print(f"GPS fallback: {gps_fallback}")
         for sink in sinks:
@@ -233,27 +237,32 @@ def run(
     while True:
         try:
             # Watchdog first and independent of GPS: it must see every poll.
-            wd_extras: dict = {}
-            try:
-                raw_ptt = rig.get_ptt()
-            except OSError:
-                wd.update(None, rig, wd_extras)  # comms lost during TX?
+            wd_extras: dict = {"ptt": None, "wd_tripped": False, "wd_release_failed": False}
+            if rig is not None:
+                try:
+                    raw_ptt = rig.get_ptt()
+                except OSError:
+                    wd.update(None, rig, wd_extras)  # comms lost during TX?
+                    _report_watchdog(wd_extras, has_tui)
+                    raise
+                wd_extras["ptt"] = raw_ptt
+                wd.update(raw_ptt, rig, wd_extras)
                 _report_watchdog(wd_extras, has_tui)
-                raise
-            wd_extras["ptt"] = raw_ptt
-            wd.update(raw_ptt, rig, wd_extras)
-            _report_watchdog(wd_extras, has_tui)
 
             pos, gps_src = resolve_position(rig, gps_fallback, static_pos)
             now_str = datetime.datetime.now().strftime("%H:%M:%S")
 
             if pos is not None:
                 grid = maidenhead(pos.lat, pos.lon)
-                mode, passband = optional_read(rig.get_mode_and_passband, default=(None, None))
+                mode, passband = (
+                    optional_read(rig.get_mode_and_passband, default=(None, None))
+                    if rig is not None
+                    else (None, None)
+                )
                 extras: dict = {
-                    "source_label": str(rig),
+                    "source_label": str(rig) if rig is not None else "no-rig",
                     "gps_src": gps_src,
-                    "freq": optional_read(rig.get_frequency),
+                    "freq": optional_read(rig.get_frequency) if rig is not None else None,
                     "mode": mode,
                     "passband": passband,
                     "ptt": wd_extras["ptt"],
@@ -296,7 +305,9 @@ def run(
             if has_tui:
                 for s in sinks:
                     if _is_tui(s):
-                        s.show_alert(str(e), f"rigctld @ {rig.host}:{rig.port}")
+                        s.show_alert(
+                            str(e), f"rigctld @ {rig.host}:{rig.port}" if rig else "position source"
+                        )
             else:
                 print(f"Connection error: {e} — retrying…")
             for _ in range(50):  # ~5 seconds
@@ -306,7 +317,8 @@ def run(
             if stop.is_set():
                 break
             try:
-                rig.reconnect()
-                logger.info("Reconnected to rigctld")
+                if rig is not None:
+                    rig.reconnect()
+                    logger.info("Reconnected to rigctld")
             except (ConnectionError, OSError) as re_err:
                 logger.warning("Reconnect failed: {}", re_err)

@@ -51,6 +51,7 @@ class RigConfig(BaseModel):
     att_settable: bool = True  # set False if hamlib returns RPRT -9 for ATT (e.g. IC-705)
     modes: list[str] = Field(default_factory=DEFAULT_MODES.copy)
     has_data_modes: bool = True  # show Data button (maps FM↔PKTFM etc.)
+    has_cat: bool = True  # False for a radio with no CAT/rigctld (e.g. behind a Digirig): no rig
     rigctld: RigctldConfig | None = None  # per-rig serial config; overrides global [rigctld]
 
     @field_validator("att_steps")

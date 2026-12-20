@@ -849,10 +849,16 @@ class RigPanel(Static):
         meters: dict[str, float],
         rig_name: str,
         wd_tripped: bool,
+        has_cat: bool = True,
     ) -> None:
         txt = Text()
         if rig_name:
             txt.append(f" {rig_name}\n", style="bold cyan")
+        if not has_cat:
+            txt.append(" No CAT control\n", style="dim")
+            txt.append(" (frequency, mode and meters are not available)\n", style="dim")
+            self.update(txt)
+            return
         # Frequency
         if freq:
             try:
@@ -1454,8 +1460,9 @@ class RigtopApp(App[None]):
             yield StationPanel(id="station-panel")
         yield PropagationPanel(id="prop-panel")
         yield WaterfallPanel(id="waterfall")
-        yield RigControlPanel(self._rig, id="ctrl-panel")
-        yield RigCommandPanel(self._rig, rig_config=self._rig_config, id="cmd-panel")
+        if self._rig is not None:
+            yield RigControlPanel(self._rig, id="ctrl-panel")
+            yield RigCommandPanel(self._rig, rig_config=self._rig_config, id="cmd-panel")
         yield ConnectionBar(id="conn-bar")
         with Horizontal(id="aprs-row"):
             yield AprsPanel(id="aprs-panel")
@@ -1580,7 +1587,8 @@ class RigtopApp(App[None]):
                     break
                 _time.sleep(5)
                 try:
-                    self._rig.reconnect()
+                    if self._rig is not None:
+                        self._rig.reconnect()
                 except Exception:
                     pass
             _time.sleep(self._interval)
@@ -1605,8 +1613,49 @@ class RigtopApp(App[None]):
             data = _fetch_propagation()
             self.call_from_thread(self.query_one(PropagationPanel).render_data, data)
 
+    def _pick_position(self, rig) -> tuple[Position | None, str]:
+        """Best position: rig GPS, then the gps2ip fallback, then the static position.
+
+        Same order as ``rigtop.app.resolve_position`` (sinks must not import ``rigtop.app``:
+        circular import), plus the throttled gps2ip reconnect the TUI needs. Keep the two in
+        step. The source is "none" when there is no rig and no other source has a fix.
+        """
+        pos = rig.get_position() if rig is not None else None
+        gps_src = "rig" if rig is not None else "none"
+        if pos is None and self._gps_fallback:
+            if not self._gps_fallback.connected:
+                now = _time.monotonic()
+                if now >= self._gps_reconnect_after:
+                    self._gps_reconnect_after = now + 30.0
+                    self._gps_fallback.reconnect(timeout=2.0)
+            try:
+                pos = self._gps_fallback.get_position()
+                gps_src = "fallback"
+            except Exception:
+                pass
+        if pos is None and self._static_pos:
+            pos = self._static_pos
+            gps_src = "static"
+        return pos, gps_src
+
+    @staticmethod
+    def _position_result(pos: Position | None, gps_src: str, source_label: str) -> dict:
+        """The position part of a poll result, shared by the rig and no-rig polls."""
+        result: dict = {"pos": pos, "gps_src": gps_src, "source_label": source_label}
+        if pos is not None:
+            result["grid"] = maidenhead(pos.lat, pos.lon)
+            result["location"] = _zone_lookup(pos.lat, pos.lon)
+        return result
+
+    def _do_poll_no_rig(self) -> dict:
+        """Poll for a radio without CAT: position only, no PTT, frequency or meters."""
+        pos, gps_src = self._pick_position(None)
+        return self._position_result(pos, gps_src, "no-rig")
+
     def _do_poll(self) -> dict:
         rig = self._rig
+        if rig is None:
+            return self._do_poll_no_rig()
         wd_data: dict = {}
         # PTT first: the watchdog must see every poll, even if later reads fail.
         try:
@@ -1623,31 +1672,8 @@ class RigtopApp(App[None]):
             # Push alerts now: a later read may fail and discard this poll's result.
             self.call_from_thread(self._apply_wd_state, dict(wd_data))
             wd_data["wd_event"] = None  # already notified; _apply_data must not repeat it
-        pos = rig.get_position()
-        gps_src = "rig"
-        if pos is None and self._gps_fallback:
-            if not self._gps_fallback.connected:
-                now = _time.monotonic()
-                if now >= self._gps_reconnect_after:
-                    self._gps_reconnect_after = now + 30.0
-                    self._gps_fallback.reconnect(timeout=2.0)
-            try:
-                pos = self._gps_fallback.get_position()
-                gps_src = "fallback"
-            except Exception:
-                pass
-        if pos is None and self._static_pos:
-            pos = self._static_pos
-            gps_src = "static"
-
-        result: dict = {
-            "pos": pos,
-            "gps_src": gps_src,
-            "source_label": str(rig),
-        }
-        if pos is not None:
-            result["grid"] = maidenhead(pos.lat, pos.lon)
-            result["location"] = _zone_lookup(pos.lat, pos.lon)
+        pos, gps_src = self._pick_position(rig)
+        result = self._position_result(pos, gps_src, str(rig))
 
         # Optional reads: one slow answer must not discard the whole poll.
         mode, passband = optional_read(rig.get_mode_and_passband, default=(None, None))
@@ -1769,6 +1795,7 @@ class RigtopApp(App[None]):
             meters,
             self._rig_name,
             self._wd_tripped,
+            has_cat=self._rig is not None,
         )
         aprsis_sinks = [s for s in self._sinks if type(s).__name__ == "AprsIsSink"]
         dw_active = self._dw_launcher is not None and self._dw_launcher.running
@@ -1796,8 +1823,9 @@ class RigtopApp(App[None]):
         # Update rig control panel
         if "controls" in data:
             self._last_controls = data["controls"]
-        self.query_one(RigControlPanel).render_data(self._last_controls)
-        self.query_one(RigCommandPanel).render_data(freq, mode, self._last_controls)
+        if self._rig is not None:
+            self.query_one(RigControlPanel).render_data(self._last_controls)
+            self.query_one(RigCommandPanel).render_data(freq, mode, self._last_controls)
         # Only feed the waterfall during RX — S-meter is meaningless while TX
         self.query_one(WaterfallPanel).push(None if ptt else meters.get("STRENGTH"))
 
@@ -1844,7 +1872,8 @@ class RigtopApp(App[None]):
         )
 
     def _show_conn_error(self, msg: str) -> None:
-        self.notify(f"rigctld: {msg}", title="Connection error", severity="warning")
+        who = "rigctld" if self._rig is not None else "position source"
+        self.notify(f"{who}: {msg}", title="Connection error", severity="warning")
 
     # ── Command execution ────────────────────────────────────────────────────
 
@@ -1935,6 +1964,10 @@ class RigtopApp(App[None]):
             msg = "APRS ON"
             if qsy:
                 msg += f" ({', '.join(qsy)})"
+            elif self._rig is None and self._aprs_config and self._aprs_config.freq > 0:
+                msg += f" (no CAT: tune the radio to {self._aprs_config.freq:.3f} MHz yourself)"
+                self.notify(msg, title="APRS", severity="warning")
+                return
             self.notify(msg, title="APRS")
         elif action == "off":
             for s in sinks:
@@ -1992,6 +2025,13 @@ class RigtopApp(App[None]):
             self.query_one(AprsPanel).render_data(self._aprs_buffer, title="Packet Traffic")
             self.query_one(MsgPanel).render_data(self._msg_buffer)
             self._start_direwolf("packet")
+            if self._rig is None:
+                self.notify(
+                    f"Packet ON (no CAT: tune the radio to {cfg.freq:.3f} MHz {cfg.mode} yourself)",
+                    title="Packet",
+                    severity="warning",
+                )
+                return
             self.notify(f"Packet ON ({', '.join(qsy)})", title="Packet")
         elif action == "off":
             restored = []
@@ -2095,6 +2135,10 @@ class RigtopApp(App[None]):
         self._cmd_sink_toggle("AprsIsSink", "APRS-IS", args)
 
     def _cmd_civ(self, args: list[str]) -> None:
+        if self._rig is None and args[:1] == ["on"]:
+            # The proxy would open its own rigctld connection, possibly to another radio's.
+            self.notify("No rig (no CAT control): CI-V proxy not started", severity="error")
+            return
         self._cmd_sink_toggle("CivProxySink", "CI-V", args)
 
     _DATA_MODE_MAP: ClassVar[dict[str, str]] = {
@@ -2200,6 +2244,9 @@ class RigtopApp(App[None]):
 
     def _set_pct_level(self, level: str, label: str, args: list[str]) -> None:
         """Helper for 0-100% level commands (vol, rf, sql, mic, pwr)."""
+        if self._rig is None:
+            self.notify("No rig (no CAT control)", severity="error")
+            return
         if not args:
             val = self._rig.get_level(level)
             if val is not None:
@@ -2238,6 +2285,9 @@ class RigtopApp(App[None]):
         self._set_pct_level("RFPOWER", "Pwr", args)
 
     def _cmd_att(self, args: list[str]) -> None:
+        if self._rig is None:
+            self.notify("No rig (no CAT control)", severity="error")
+            return
         if not args:
             val = self._rig.get_level("ATT")
             if val is None:
@@ -2264,6 +2314,9 @@ class RigtopApp(App[None]):
             self.notify("ATT: set failed", severity="error")
 
     def _cmd_pre(self, args: list[str]) -> None:
+        if self._rig is None:
+            self.notify("No rig (no CAT control)", severity="error")
+            return
         if not args:
             val = self._rig.get_level("PREAMP")
             if val is None:
