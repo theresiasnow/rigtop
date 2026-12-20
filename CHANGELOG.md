@@ -1,3 +1,9 @@
+## v0.15.1 (2026-12-20)
+
+### Fix
+
+- **aprsis**: stop the receiver spinning when the server closes the connection (#65)
+
 ## v0.15.0 (2026-12-20)
 
 ### Feat
