@@ -1,3 +1,9 @@
+## v0.20.0 (2026-12-21)
+
+### Feat
+
+- **aprsd**: read the bearer token from token_file (#83)
+
 ## v0.19.1 (2026-12-21)
 
 ### Fix
