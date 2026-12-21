@@ -164,6 +164,12 @@ class TestBuffer:
         text = "hi0;pwn second line tab!"  # escapes and controls gone, breaks and tabs now spaces
         assert (f"W1AW> {text}" if direction == "in" else f">W1AW: {text}") in line
 
+    def test_a_hostile_message_number_cannot_drive_the_terminal(self):
+        b = MessageBuffer()
+        show_messages(b, [_msg("1", "out", "acked", msgno="7\x1b[2J\n8")])
+        (line,) = _lines(b)
+        assert line.endswith("{7 8} ✓")
+
     def test_bad_timestamp_does_not_crash(self):
         b = MessageBuffer()
         show_messages(b, [_msg("1", "in", "received", created="garbage")])

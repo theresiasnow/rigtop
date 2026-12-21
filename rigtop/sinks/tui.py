@@ -35,7 +35,7 @@ from rigtop.sinks.position_picker import (
 )
 from rigtop.sources import Position, rig_own_fix
 from rigtop.sources.rigctld import optional_read
-from rigtop.text import strip_terminal_codes
+from rigtop.text import one_line, strip_terminal_codes
 from rigtop.watchdog import TxWatchdog
 from rigtop.zones import lookup as _zone_lookup
 
@@ -137,8 +137,9 @@ class MessageBuffer:
     def replace_rows(self, rows: list[tuple[str, str, str, str]]) -> None:
         """Replace the contents with (id, "tx"/"rx", peer, display line) rows, oldest first.
 
-        For a service that owns the message list. Only an inbound id not seen in an earlier
-        call counts as unread.
+        For a service that owns the message list. Peer and line are cleaned here, so no caller
+        can put terminal codes or a second line in the panel. Only an inbound id not seen in an
+        earlier call counts as unread.
         """
         with self._lock:
             self._status = ""
@@ -151,7 +152,9 @@ class MessageBuffer:
                 )
             self._seen_ids = {msg_id for msg_id, *_ in rows}
             self._msgs.clear()
-            self._msgs.extend((direction, peer, line) for _id, direction, peer, line in rows)
+            self._msgs.extend(
+                (direction, one_line(peer), one_line(line)) for _id, direction, peer, line in rows
+            )
 
     def render(self, max_lines: int = 8) -> Text:
         with self._lock:

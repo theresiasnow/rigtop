@@ -5,19 +5,12 @@ from __future__ import annotations
 import datetime
 from typing import TYPE_CHECKING
 
-from rigtop.text import strip_terminal_codes
+from rigtop.text import one_line
 
 if TYPE_CHECKING:
     from rigtop.sinks.tui import MessageBuffer
 
 _MARK = {"acked": " ✓", "rejected": " ✗ rejected", "expired": " ✗ no ack", "failed": " ✗ failed"}
-
-
-def _clean(text: str) -> str:
-    """One display line from service-supplied text: no escape sequences, no control characters
-    and no line breaks (they would corrupt the terminal or split the row)."""
-    text = strip_terminal_codes(text)
-    return text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
 
 
 def message_row(m: dict) -> tuple[str, str, str, str]:
@@ -29,8 +22,8 @@ def message_row(m: dict) -> tuple[str, str, str, str]:
         ts = "--:--:--"
     msg_id = str(m.get("id", ""))
     # Text from the service reaches the terminal: drop escape sequences and control characters.
-    peer = _clean(str(m.get("peer", "?")))
-    text = _clean(str(m.get("text", "")))
+    peer = one_line(str(m.get("peer", "?")))
+    text = one_line(str(m.get("text", "")))
     if m.get("direction") == "out":
         tag = f"{{{m['msgno']}}}" if m.get("msgno") else ""
         return msg_id, "tx", peer, f"{ts}  >{peer}: {text}{tag}{_MARK.get(m.get('state'), '')}"
