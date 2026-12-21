@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import tomllib
 from enum import StrEnum
@@ -188,11 +189,14 @@ POSITION_SOURCE_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
 class AprsdConfig(BaseModel):
     """Read-only inbox from a local aprsd instance (shown in the Messages panel)."""
 
-    model_config = ConfigDict(extra="forbid")  # a misspelt or renamed key is an error, not ignored
+    # extra="forbid": a misspelt or renamed key is an error, not ignored.
+    # hide_input_in_errors: a validation error must not print the token.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     enabled: bool = False
     url: str = "http://127.0.0.1:8745"
     token: str = ""  # aprsd bearer token
+    token_file: str = ""  # or a file holding it, e.g. the one aprsd generated
     poll_interval: float = Field(default=3.0, ge=1)
     # Opt in: post the radio's own fix (rigctld get_position, never a fallback) to aprsd.
     post_position: bool = False
@@ -202,13 +206,35 @@ class AprsdConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> AprsdConfig:
-        if self.enabled and not self.token:
-            raise ValueError("aprsd: token required when enabled")
+        if self.token and self.token_file:
+            raise ValueError("aprsd: set token or token_file, not both")
+        if self.enabled and not (self.token or self.token_file):
+            raise ValueError("aprsd: token or token_file required when enabled")
         if self.post_position and not self.enabled:
             raise ValueError("aprsd: post_position needs enabled = true")
         if not self.url.startswith(("http://", "https://")):
             raise ValueError("aprsd: url must start with http:// or https://")
         return self
+
+
+# Visible ASCII only: anything else (a second line, say) has no place in an HTTP header.
+_TOKEN_RE = re.compile(r"[!-~]{1,512}")
+
+
+def read_token_file(path: str) -> str:
+    """The token in *path*. Raises ValueError with a reason that never includes the content."""
+    file = Path(path)
+    try:
+        if not file.is_file():  # also keeps a pipe or device from blocking startup
+            raise ValueError(f"aprsd token_file not found or not a file: {path}")
+        with file.open("rb") as f:
+            raw = f.read(1024)
+    except OSError as e:
+        raise ValueError(f"aprsd token_file unreadable ({type(e).__name__}): {path}") from None
+    token = raw.decode("utf-8-sig", errors="replace").strip()
+    if not _TOKEN_RE.fullmatch(token):
+        raise ValueError(f"aprsd token_file does not hold a single token: {path}")
+    return token
 
 
 class SinkConfig(BaseModel):
@@ -373,6 +399,10 @@ def load_config(path: Path | None) -> Config:
     direwolf_raw = data.get("direwolf")
     watchdog_raw = data.get("watchdog")
     sinks = _parse_sinks(data)
+    aprsd = AprsdConfig(**aprsd_raw) if aprsd_raw else None
+    if aprsd and aprsd.token_file:
+        # Relative to the config file, not to wherever rigtop was started from.
+        aprsd.token_file = str(path.absolute().parent / Path(aprsd.token_file).expanduser())
 
     cfg = Config(
         interval=general.get("interval", 2.0),
@@ -386,7 +416,7 @@ def load_config(path: Path | None) -> Config:
         gps_static=GpsStaticConfig(**gps_static_raw) if gps_static_raw else None,
         aprs=AprsConfig(**aprs_raw) if aprs_raw else None,
         bbs=BbsConfig(**bbs_raw) if bbs_raw else None,
-        aprsd=AprsdConfig(**aprsd_raw) if aprsd_raw else None,
+        aprsd=aprsd,
         direwolf=DirewolfConfig(**direwolf_raw) if direwolf_raw else None,
         watchdog=WatchdogConfig(**watchdog_raw) if watchdog_raw else None,
         sinks=sinks,

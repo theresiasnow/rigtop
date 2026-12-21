@@ -133,10 +133,13 @@ port = 11123            # GPS2IP TCP port
 # and ":msg CALL text" sends through it (route aprs-is). While enabled, rigtop's own APRS-IS
 # sink is not used for messages. A message shows as delivered only once aprsd reports it
 # acked. Token: the one aprsd generated on first run (see the aprsd docs for its location).
+# Point token_file at aprsd's own "token" file rather than copying the value in here; a relative
+# path is relative to this file. Set token or token_file, not both.
 # [aprsd]
 # enabled = false
 # url = "http://127.0.0.1:8745"
-# token = ""
+# token_file = "~/.config/aprsd/token"   # Windows: "~/AppData/Roaming/aprsd/token"
+# token = ""            # inline alternative to token_file
 # poll_interval = 3     # seconds. Without the "events" capability: how often the message list
 #                       is polled. With it the panel follows aprsd's event stream instead, and
 #                       this is only the base delay (doubling, capped at 60 s) between retries.
