@@ -24,14 +24,14 @@ from rich.rule import Rule
 
 from rigtop import zones
 from rigtop.app import run
-from rigtop.config import Config, SinkConfig, load_config
+from rigtop.config import AprsdConfig, Config, SinkConfig, load_config, read_token_file
 from rigtop.direwolf_launcher import DirewolfLauncher
 from rigtop.rigctld_launcher import RigctldLauncher
 from rigtop.sinks import PositionSink, create_sink
 from rigtop.sinks.position_picker import console_update
 from rigtop.sinks.tui import AprsBuffer, DirewolfBuffer, MessageBuffer
 from rigtop.sources import Position
-from rigtop.sources.aprsd import AprsdInbox
+from rigtop.sources.aprsd import AprsdInbox, SendResult
 from rigtop.sources.aprsd_position import AprsdPosition
 from rigtop.sources.aprsd_rigfix import MAX_FIX_AGE, WAITING, RigFixPoster, console_note
 from rigtop.sources.direwolf import DirewolfClient
@@ -489,6 +489,11 @@ def _start_sinks(
             logger.warning("Sink {} failed to start: {}", sink, e)
 
 
+def _aprsd_token(aprsd: AprsdConfig) -> str:
+    """The bearer token from token_file when set, else from the config. Raises ValueError."""
+    return read_token_file(aprsd.token_file) if aprsd.token_file else aprsd.token
+
+
 def _start_aprsd(
     cfg: Config, sinks: list[PositionSink], msg_buf: MessageBuffer
 ) -> tuple[AprsdInbox | None, Callable[[str, str], object] | None, AprsdPosition | None]:
@@ -497,14 +502,23 @@ def _start_aprsd(
     Returns (inbox, send, position). With aprsd on, `:msg` sends through it instead of rigtop's
     own APRS-IS sink. The own-position client shows and switches the source only if aprsd offers
     it (checked by its poller through GET /v1): an old or absent aprsd leaves it unavailable,
-    never fatal.
+    never fatal. A token_file that cannot be used builds no client: the Messages panel and
+    `:msg` say why, and messaging does not fall back to the legacy sink.
     """
     if cfg.aprsd is None or not cfg.aprsd.enabled:
         return None, None, None
     _hand_messaging_to_aprsd(sinks)
-    inbox = AprsdInbox(cfg.aprsd.url, cfg.aprsd.token, msg_buf, cfg.aprsd.poll_interval)
+    try:
+        token = _aprsd_token(cfg.aprsd)
+    except ValueError as e:
+        reason = str(e)
+        logger.warning("{}", reason)
+        _console.print(f"  [yellow]{_esc(reason)}[/yellow]")
+        msg_buf.set_status(reason)
+        return None, lambda _dest, _text: SendResult(False, f"Not sent: {reason}"), None
+    inbox = AprsdInbox(cfg.aprsd.url, token, msg_buf, cfg.aprsd.poll_interval)
     inbox.start()
-    position = AprsdPosition(cfg.aprsd.url, cfg.aprsd.token, cfg.aprsd.poll_interval)
+    position = AprsdPosition(cfg.aprsd.url, token, cfg.aprsd.poll_interval)
     position.start()
     return inbox, inbox.send, position
 
@@ -518,10 +532,14 @@ def _start_rig_fix_poster(cfg: Config) -> RigFixPoster | None:
     aprsd = cfg.aprsd
     if aprsd is None or not aprsd.enabled or not aprsd.post_position:
         return None
+    try:
+        token = _aprsd_token(aprsd)
+    except ValueError:
+        return None  # unusable token_file, already reported by _start_aprsd
     # A reading older than the poll period would never be fresh enough to post.
     max_age = min(max(10.0, 2 * cfg.interval + 1), MAX_FIX_AGE)
     poster = RigFixPoster(
-        aprsd.url, aprsd.token, aprsd.post_source, aprsd.post_interval, max_fix_age=max_age
+        aprsd.url, token, aprsd.post_source, aprsd.post_interval, max_fix_age=max_age
     )
     poster.start()
     return poster
@@ -651,7 +669,7 @@ def main() -> None:
     aprsd_buf = MessageBuffer()
     aprsd_inbox, aprsd_send, aprsd_position = _start_aprsd(cfg, sinks, aprsd_buf)
     rig_fix_poster = _start_rig_fix_poster(cfg)
-    if aprsd_inbox is not None:
+    if aprsd_send is not None:
         msg_buf = aprsd_buf  # aprsd's inbox replaces the Messages panel contents
 
     # [3/8] rigctld

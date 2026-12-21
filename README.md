@@ -362,11 +362,17 @@ to aprsd. It is **off by default**:
 ```toml
 [aprsd]
 enabled = true
-token = "..."
+token_file = "~/.config/aprsd/token"   # aprsd's token file; or inline: token = "..."
 post_position = true        # default false
 post_source = "ic705"       # the aprsd source name: ^[a-z0-9][a-z0-9_-]{0,31}$
 post_interval = 5           # seconds between posts: 2 to 15 (default 5)
 ```
+
+A relative `token_file` is resolved against the config file's folder, and `~` is expanded. Set
+`token` or `token_file`, not both. The file is read at startup and must hold a single token on one
+line. If it cannot be used, no aprsd client starts: the Messages panel and `:msg` show why,
+messaging does not fall back to the `aprsis` sink, and there is no GPS source line or rig-fix
+posting until rigtop is restarted with a usable file.
 
 aprsd must have a matching source of `type = "api"` (`[[position.source]] name = "ic705"`, or the
 legacy form, which is **off unless enabled**: `[position.ic705]` with `enabled = true` and

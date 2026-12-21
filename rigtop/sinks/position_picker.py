@@ -176,7 +176,7 @@ def moved(order: list[str], name: str, delta: int) -> list[str] | None:
 def unavailable_reason(client: AprsdPosition | None) -> str:
     """Why the picker cannot open ("" when it can)."""
     if client is None:
-        return "GPS source: enable [aprsd] in the config to choose a source"
+        return "GPS source: enable [aprsd] with a usable token to choose a source"
     view = client.view()
     if not view.polled:
         return "GPS source: waiting for aprsd…"
