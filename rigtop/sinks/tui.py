@@ -35,6 +35,7 @@ from rigtop.sinks.position_picker import (
 )
 from rigtop.sources import Position, rig_own_fix
 from rigtop.sources.rigctld import optional_read
+from rigtop.text import strip_terminal_codes
 from rigtop.watchdog import TxWatchdog
 from rigtop.zones import lookup as _zone_lookup
 
@@ -78,33 +79,6 @@ class AprsBuffer:
         return txt
 
 
-_APRSD_MARK = {"acked": " ✓", "rejected": " ✗ rejected", "expired": " ✗ no ack",
-                 "failed": " ✗ failed"}  # fmt: skip
-
-
-def _clean(text: str) -> str:
-    """One display line from service-supplied text: no escape sequences, no control characters
-    and no line breaks (they would corrupt the terminal or split the row)."""
-    text = _CTRL_RE.sub("", _ANSI_RE.sub("", text))
-    return text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
-
-
-def _aprsd_row(m: dict) -> tuple[str, str, str]:
-    """(direction "tx"/"rx", peer, display line) for one aprsd message object."""
-    try:
-        when = datetime.datetime.fromisoformat(str(m.get("created", ""))).astimezone()
-        ts = when.strftime("%H:%M:%S")
-    except ValueError:
-        ts = "--:--:--"
-    # Text from the service reaches the terminal: drop escape sequences and control characters.
-    peer = _clean(str(m.get("peer", "?")))
-    text = _clean(str(m.get("text", "")))
-    if m.get("direction") == "out":
-        tag = f"{{{m['msgno']}}}" if m.get("msgno") else ""
-        return "tx", peer, f"{ts}  >{peer}: {text}{tag}{_APRSD_MARK.get(m.get('state'), '')}"
-    return "rx", peer, f"{ts}  {peer}> {text}"
-
-
 def _age(seconds: float) -> str:
     """Compact age for a status line: 5s, 3m, 2h."""
     s = max(int(seconds), 0)
@@ -124,7 +98,7 @@ class MessageBuffer:
         self.unread: int = 0
         self._status = ""  # shown under the messages, e.g. a poll error
         self._status_last_ok: float | None = None  # monotonic time of the data shown, if stale
-        self._seen_ids: set[str] | None = None  # aprsd ids seen; None until first load
+        self._seen_ids: set[str] | None = None  # ids from replace_rows; None until first
 
     def push_rx(self, sender: str, text: str, msgno: str = "") -> None:
         ts = datetime.datetime.now().strftime("%H:%M:%S")
@@ -160,22 +134,24 @@ class MessageBuffer:
             self._status = status
             self._status_last_ok = last_ok
 
-    def replace_from_aprsd(self, messages: list[dict]) -> None:
-        """Replace the contents with aprsd message objects (oldest first)."""
-        rows = [(m, *_aprsd_row(m)) for m in messages]
+    def replace_rows(self, rows: list[tuple[str, str, str, str]]) -> None:
+        """Replace the contents with (id, "tx"/"rx", peer, display line) rows, oldest first.
+
+        For a service that owns the message list. Only an inbound id not seen in an earlier
+        call counts as unread.
+        """
         with self._lock:
             self._status = ""
             self._status_last_ok = None
-            ids = {str(m.get("id", "")) for m, *_ in rows}
             if self._seen_ids is not None:
                 self.unread += sum(
                     1
-                    for m, direction, *_ in rows
-                    if direction == "rx" and str(m.get("id", "")) not in self._seen_ids
+                    for msg_id, direction, *_ in rows
+                    if direction == "rx" and msg_id not in self._seen_ids
                 )
-            self._seen_ids = ids
+            self._seen_ids = {msg_id for msg_id, *_ in rows}
             self._msgs.clear()
-            self._msgs.extend((direction, peer, line) for _m, direction, peer, line in rows)
+            self._msgs.extend((direction, peer, line) for _id, direction, peer, line in rows)
 
     def render(self, max_lines: int = 8) -> Text:
         with self._lock:
@@ -201,8 +177,6 @@ class MessageBuffer:
 
 # ── Direwolf output helpers ─────────────────────────────────────────────────
 
-_ANSI_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]")
 _CHAN_RE = re.compile(r"^\[\d+[LR]?\]")
 _IGATE_RE = re.compile(r"^\[ig\]", re.IGNORECASE)
 
@@ -230,7 +204,7 @@ _STATUS_KEYWORDS = (
 
 
 def _dw_clean(line: str) -> str:
-    return _CTRL_RE.sub("", _ANSI_RE.sub("", line)).strip()
+    return strip_terminal_codes(line).strip()
 
 
 def _dw_tag(line: str) -> str:

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from loguru import logger
 
 from rigtop.sinks.tui import MessageBuffer
+from rigtop.sources.aprsd_view import show_messages
 from rigtop.sources.sse import SseEvent, StreamReader, ascii_int, iter_sse, open_event_stream
 
 _LIMIT = 50
@@ -392,7 +393,7 @@ class AprsdInbox:
         if len(rows) > _LIMIT:
             rows = rows[-_LIMIT:]
             self._msgs = {str(m["id"]): m for m in rows}
-        self._buffer.replace_from_aprsd(rows)
+        show_messages(self._buffer, rows)
 
     def _can_stream(self) -> bool:
         return (

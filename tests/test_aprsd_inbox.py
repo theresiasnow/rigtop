@@ -20,6 +20,7 @@ from rigtop.sources.aprsd import (
     fetch_info,
     fetch_messages,
 )
+from rigtop.sources.aprsd_view import show_messages
 
 TOKEN = "s3cret"
 
@@ -128,7 +129,8 @@ class TestFetch:
 class TestBuffer:
     def test_formats_state_truthfully(self):
         b = MessageBuffer()
-        b.replace_from_aprsd(
+        show_messages(
+            b,
             [
                 _msg("1", "out", "sent", msgno="7"),
                 _msg("2", "out", "acked", msgno="8"),
@@ -136,7 +138,7 @@ class TestBuffer:
                 _msg("4", "out", "rejected", msgno="10"),
                 _msg("5", "out", "failed"),
                 _msg("6", "in", "received", peer="SM0ABC", text="yo"),
-            ]
+            ],
         )
         lines = _lines(b)
         assert "✓" not in lines[0] and "✗" not in lines[0]  # sent is not delivered
@@ -156,7 +158,7 @@ class TestBuffer:
             peer="W1AW\x1b[2J",
             text="hi\x1b]0;pwn\x07\nsecond\rline\ttab\x00\x7f!",
         )
-        b.replace_from_aprsd([hostile])
+        show_messages(b, [hostile])
         (line,) = _lines(b)
         assert not any(c in line for c in "\x1b\x07\n\r\t\x00\x7f")
         text = "hi0;pwn second line tab!"  # escapes and controls gone, breaks and tabs now spaces
@@ -164,17 +166,17 @@ class TestBuffer:
 
     def test_bad_timestamp_does_not_crash(self):
         b = MessageBuffer()
-        b.replace_from_aprsd([_msg("1", "in", "received", created="garbage")])
+        show_messages(b, [_msg("1", "in", "received", created="garbage")])
         assert "--:--:--" in _lines(b)[0]
 
     def test_unread_counts_only_new_inbound_after_first_load(self):
         b = MessageBuffer()
         first = [_msg("1", "in", "received")]
-        b.replace_from_aprsd(first)
+        show_messages(b, first)
         assert b.unread == 0  # history on startup is not "unread"
-        b.replace_from_aprsd(first)
+        show_messages(b, first)
         assert b.unread == 0
-        b.replace_from_aprsd([*first, _msg("2", "out", "sent"), _msg("3", "in", "received")])
+        show_messages(b, [*first, _msg("2", "out", "sent"), _msg("3", "in", "received")])
         assert b.unread == 1  # only the new inbound one
         b.render()
         assert b.unread == 0
@@ -182,15 +184,15 @@ class TestBuffer:
     def test_replace_does_not_duplicate(self):
         b = MessageBuffer()
         m = [_msg("1", "in", "received")]
-        b.replace_from_aprsd(m)
-        b.replace_from_aprsd(m)
+        show_messages(b, m)
+        show_messages(b, m)
         assert len(b._msgs) == 1
 
     def test_status_shown_with_and_without_messages(self):
         b = MessageBuffer()
         b.set_status("aprsd unreachable")
         assert "aprsd unreachable" in b.render().plain
-        b.replace_from_aprsd([_msg("1", "in", "received")])
+        show_messages(b, [_msg("1", "in", "received")])
         assert "aprsd unreachable" not in b.render().plain
         b.set_status("down")
         out = b.render().plain
@@ -394,7 +396,7 @@ class TestFailureIsolation:
 
     def test_stale_marker_has_an_age_when_old_messages_are_shown(self):
         b = MessageBuffer()
-        b.replace_from_aprsd([_msg("1", "in", "received", text="old")])
+        show_messages(b, [_msg("1", "in", "received", text="old")])
         b.set_status("aprsd unreachable", last_ok=time.monotonic() - 125)
         out = b.render().plain
         assert "old" in out
@@ -404,7 +406,7 @@ class TestFailureIsolation:
         b = MessageBuffer()
         b.set_status("aprsd unreachable", last_ok=time.monotonic() - 125)
         assert "stale" not in b.render().plain  # nothing old to be stale about
-        b.replace_from_aprsd([_msg("1", "in", "received")])
+        show_messages(b, [_msg("1", "in", "received")])
         b.set_status("aprsd unreachable")
         assert "stale" not in b.render().plain
 
