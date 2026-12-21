@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import threading
+from dataclasses import replace
 
 import pytest
 from loguru import logger
@@ -309,12 +310,15 @@ class TestAprsdTextIsCleanedAtTheBoundary:
 class TestSelectionWritesKeepCoordinatesOut:
     @staticmethod
     def _blob(seen: list[str], c: AprsdPosition) -> str:
-        return " ".join(seen) + repr(c.view()) + position_line(c.view())
+        # Without fetched_at: a monotonic float (318.65...) can contain the digits searched for.
+        view = replace(c.view(), fetched_at=None)
+        return " ".join(seen) + repr(view) + position_line(c.view())
 
     @pytest.mark.parametrize("case", ["200", "422", "unreadable-200", "hangup", "bad-status"])
     def test_nothing_with_coordinates_is_logged_or_kept(self, aprsd, case):
         seen: list[str] = []
-        sink = logger.add(lambda m: seen.append(str(m)), level="DEBUG")
+        # No timestamp in the captured lines, for the same reason (see conftest.logs).
+        sink = logger.add(lambda m: seen.append(str(m)), level="DEBUG", format="{message}")
         try:
             c = client(aprsd)
             c.poll_once()

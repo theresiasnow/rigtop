@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -194,7 +195,8 @@ class TestCoordinatesStayOut:
         c.poll_once()
         c._token = "wrong"
         c.poll_once()
-        blob = " ".join(logs) + repr(c.view()) + position_line(c.view())
+        # Without fetched_at: a monotonic float (318.65...) can contain the digits searched for.
+        blob = " ".join(logs) + repr(replace(c.view(), fetched_at=None)) + position_line(c.view())
         assert str(LAT) not in blob and str(LON) not in blob
         assert "59.12" not in blob and "18.65" not in blob
 
