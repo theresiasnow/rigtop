@@ -45,7 +45,7 @@ from rigtop.sources.aprsd import (
     fetch_info,
     request_json,
 )
-from rigtop.sources.aprsd_position import POSITION_CAP
+from rigtop.sources.aprsd_position import NO_POSITION_SOURCE, POSITION_CAP
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -303,7 +303,7 @@ class RigFixPoster:
             self._caps = self._info(self._url, self._token, needed=None).capabilities
         if POSITION_CAP not in self._caps:
             self._caps = None  # look again later: aprsd may be upgraded or reconfigured
-            return self._failed(REFUSED, "aprsd has no position support (old aprsd?)", slow=True)
+            return self._failed(REFUSED, NO_POSITION_SOURCE, slow=True)
         body = {
             "lat": reading.lat,
             "lon": reading.lon,

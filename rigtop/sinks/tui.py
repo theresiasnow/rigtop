@@ -1387,10 +1387,12 @@ class RigtopApp(App[None]):
         border-title-color: $text-muted;
     }
     #dw-log {
-        height: 10;
+        height: 1fr;
+        min-height: 3;
         border: round green;
     }
     #cmd-bar {
+        dock: bottom;
         height: 3;
         border: tall $accent;
         background: $panel;
