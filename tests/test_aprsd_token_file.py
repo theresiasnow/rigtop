@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from loguru import logger
 
 import rigtop.cli as cli
 import rigtop.sinks.tui as tui_module
@@ -32,6 +34,12 @@ class TestConfig:
         monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
         cfg = _load(tmp_path, '[aprsd]\nenabled = true\ntoken_file = "~/aprsd/token"\n')
         assert cfg.aprsd.token_file == str(tmp_path / "home" / "aprsd" / "token")
+
+        absolute = tmp_path / "elsewhere" / "token"
+        (tmp_path / "conf").mkdir()
+        # A literal TOML string: Windows backslashes are not escapes there.
+        cfg = _load(tmp_path / "conf", f"[aprsd]\nenabled = true\ntoken_file = '{absolute}'\n")
+        assert cfg.aprsd.token_file == str(absolute)
 
     def test_token_and_token_file_together_are_refused(self):
         with pytest.raises(ValueError, match="not both"):
@@ -81,17 +89,37 @@ class TestReadTokenFile:
         ],
     )
     def test_refuses_anything_else_without_echoing_it(self, tmp_path, raw):
-        path = tmp_path / "token"
+        path = tmp_path / "distinct-name"
         path.write_bytes(raw)
-        with pytest.raises(ValueError) as e:
+        with pytest.raises(ValueError, match="does not hold a single token") as e:
             read_token_file(str(path))
         assert "s3cret" not in str(e.value)
-        assert str(path) in str(e.value)
+        assert str(path.parent) in str(e.value)
+        assert path.name not in str(e.value)
+
+    def test_the_token_length_limit_is_512_characters(self, tmp_path):
+        path = tmp_path / "token"
+        path.write_bytes(b"a" * 512 + b"\n")
+        assert read_token_file(str(path)) == "a" * 512
+        path.write_bytes(b"a" * 513)
+        with pytest.raises(ValueError, match="does not hold a single token"):
+            read_token_file(str(path))
 
     def test_a_missing_file_and_a_folder_are_refused(self, tmp_path):
         for path in (tmp_path / "absent", tmp_path):
-            with pytest.raises(ValueError, match="not found or not a file"):
+            with pytest.raises(ValueError, match="not found or not a file") as e:
                 read_token_file(str(path))
+            assert str(path.parent) in str(e.value)
+
+    def test_an_os_error_is_reported_by_type_without_the_token(self, tmp_path, monkeypatch):
+        path = tmp_path / "token"
+        path.write_text(SECRET, encoding="ascii")
+        # chmod cannot make a file unreadable on Windows, so fail the open itself.
+        monkeypatch.setattr(Path, "open", MagicMock(side_effect=PermissionError("denied")))
+        with pytest.raises(ValueError, match=r"unreadable \(PermissionError\)") as e:
+            read_token_file(str(path))
+        assert "s3cret" not in str(e.value)
+        assert str(path.parent) in str(e.value)
 
 
 class TestStartAprsd:
@@ -107,7 +135,35 @@ class TestStartAprsd:
 
         assert inbox_cls.call_args.args[1] == SECRET
         assert position_cls.call_args.args[1] == SECRET
-        assert cfg.aprsd.token == SECRET  # the rig-fix poster reads it from here
+        assert cfg.aprsd.token == ""  # the token is not copied into the config
+
+    def test_the_rig_fix_poster_reads_the_token_file_itself(self, tmp_path, monkeypatch):
+        poster_cls = MagicMock()
+        monkeypatch.setattr(cli, "RigFixPoster", poster_cls)
+        path = tmp_path / "token"
+        path.write_text(SECRET + "\n", encoding="ascii")
+        cfg = Config(aprsd=AprsdConfig(enabled=True, token_file=str(path), post_position=True))
+
+        assert cli._start_rig_fix_poster(cfg) is poster_cls.return_value
+
+        assert poster_cls.call_args.args[1] == SECRET
+        assert cfg.aprsd.token == ""
+
+    def test_a_token_pasted_as_the_path_is_never_shown(self, tmp_path, capsys):
+        cfg = _load(tmp_path, f'[aprsd]\nenabled = true\ntoken_file = "{SECRET}"\n')
+        buf, logged = MessageBuffer(), []
+        handler = logger.add(logged.append, format="{message}")
+        try:
+            _inbox, send, _position = cli._start_aprsd(cfg, [], buf)
+            result = send("N0CALL", "hi")
+        finally:
+            logger.remove(handler)
+
+        out, err = capsys.readouterr()
+        for shown in (buf.render().plain, result.text, out, "".join(logged)):
+            assert "token_file" in shown  # the reason did get there
+        for shown in (buf.render().plain, result.text, out, err, "".join(logged)):
+            assert "s3cret" not in shown.replace("\n", "")  # Rich wraps console lines
 
     def test_an_unreadable_file_builds_no_client_and_does_not_fall_back(
         self, tmp_path, monkeypatch

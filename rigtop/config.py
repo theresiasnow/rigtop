@@ -222,18 +222,20 @@ _TOKEN_RE = re.compile(r"[!-~]{1,512}")
 
 
 def read_token_file(path: str) -> str:
-    """The token in *path*. Raises ValueError with a reason that never includes the content."""
+    """The token in *path*. A ValueError never includes the content or the file name."""
     file = Path(path)
+    # Name the folder only: a token pasted in place of the path must not be printed.
+    where = f"in {file.parent}; check [aprsd] token_file"
     try:
         if not file.is_file():  # also keeps a pipe or device from blocking startup
-            raise ValueError(f"aprsd token_file not found or not a file: {path}")
+            raise ValueError(f"aprsd token_file not found or not a file {where}")
         with file.open("rb") as f:
             raw = f.read(1024)
     except OSError as e:
-        raise ValueError(f"aprsd token_file unreadable ({type(e).__name__}): {path}") from None
+        raise ValueError(f"aprsd token_file unreadable ({type(e).__name__}) {where}") from None
     token = raw.decode("utf-8-sig", errors="replace").strip()
     if not _TOKEN_RE.fullmatch(token):
-        raise ValueError(f"aprsd token_file does not hold a single token: {path}")
+        raise ValueError(f"aprsd token_file does not hold a single token {where}")
     return token
 
 
