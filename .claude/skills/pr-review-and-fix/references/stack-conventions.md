@@ -31,6 +31,8 @@
   Textual UI thread; one command in flight on the `RigctldSource` socket.
 - **Tests:** `tests/` with pytest; fake servers on `127.0.0.1` port 0, no real hardware or
   external hosts; must pass on Linux and Windows. A bug fix gets a test that fails without it.
+  A new parser or validator gets a test for each way it rejects input and for both sides of
+  each limit.
 - **rigctld protocol assumptions:** a test fake is not evidence of what rigctld does. When a
   change depends on how rigctld replies (framing, silence, caching), also drive the code against
   the installed `rigctld` (`rigctld -m 1 -t <port> -T 127.0.0.1`, Hamlib's dummy rig) and report

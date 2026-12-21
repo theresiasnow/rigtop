@@ -101,6 +101,13 @@ class TestMessageBuffer:
         buf.push_tx("K9ABC", "outgoing")
         assert len(buf._msgs) == 2
 
+    def test_replace_rows_cleans_whatever_the_caller_passes(self):
+        buf = MessageBuffer()
+        buf.replace_rows([("1", "rx", "W1\x1b[2JAW", "hi\x1b]0;x\x07\nthere\x00\x7f")])
+        ((_, peer, line),) = buf._msgs
+        assert peer == "W1AW"
+        assert line == "hi0;x there"
+
 
 class TestDirewolfBuffer:
     def test_empty_initially(self):
@@ -123,6 +130,12 @@ class TestDirewolfBuffer:
         _, _, clean = buf._lines[0]
         assert "\x1b" not in clean
         assert "Dire Wolf" in clean
+
+    def test_push_strips_every_terminal_code_not_only_colours(self):
+        buf = DirewolfBuffer()
+        buf.push("\x1b]0;x\x07Dire\x00 Wolf\x7f\x08")
+        _, _, clean = buf._lines[0]
+        assert clean == "0;xDire Wolf"
 
     def test_packet_count_increments(self):
         buf = DirewolfBuffer()
