@@ -1,3 +1,9 @@
+## v0.19.1 (2026-12-21)
+
+### Fix
+
+- **tui**: dock the command line; clearer no-GPS-source hint (#81)
+
 ## v0.19.0 (2026-12-20)
 
 ### Feat
