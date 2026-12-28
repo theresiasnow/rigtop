@@ -432,7 +432,13 @@ def _apply_qsy(cfg: Config, rig: RigctldSource | None) -> None:
             if rig.set_freq(freq_hz):
                 logger.info("QSY → {:.6f} MHz", cfg.aprs.freq)
             else:
-                logger.error("Failed to QSY to {:.6f} MHz", cfg.aprs.freq)
+                # An HF rig cannot go to 2 m: leave its mode alone too, not FM on an HF band.
+                _console.print(
+                    f"         [yellow]⚠  Rig did not accept {cfg.aprs.freq:.3f} MHz[/yellow]"
+                    " — frequency and mode left as they are"
+                )
+                logger.warning("Rig did not accept {:.6f} MHz; mode unchanged", cfg.aprs.freq)
+                return
         if cfg.aprs.qsy_mode:
             if rig.set_mode(cfg.aprs.qsy_mode):
                 logger.info("Mode → {}", cfg.aprs.qsy_mode)

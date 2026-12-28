@@ -2010,11 +2010,14 @@ class RigtopApp(App[None]):
                     self._saved_freq = None
                 self._saved_mode = self._rig.get_mode()
             qsy: list[str] = []
+            freq_rejected = False
             if self._rig and self._aprs_config:
                 if self._aprs_config.freq > 0:
                     if self._rig.set_freq(int(self._aprs_config.freq * 1e6)):
                         qsy.append(f"{self._aprs_config.freq:.3f} MHz")
-                if self._aprs_config.qsy_mode:
+                    else:
+                        freq_rejected = True  # e.g. an HF rig: leave its mode alone too
+                if self._aprs_config.qsy_mode and not freq_rejected:
                     if self._rig.set_mode(self._aprs_config.qsy_mode):
                         qsy.append(self._aprs_config.qsy_mode)
             for s in sinks:
@@ -2029,6 +2032,10 @@ class RigtopApp(App[None]):
             self.query_one(MsgPanel).render_data(self._msg_buffer)
             self._start_direwolf("aprs")
             msg = "APRS ON"
+            if freq_rejected:
+                msg += f" (rig did not accept {self._aprs_config.freq:.3f} MHz: mode unchanged)"
+                self.notify(msg, title="APRS", severity="warning")
+                return
             if qsy:
                 msg += f" ({', '.join(qsy)})"
             elif self._rig is None and self._aprs_config and self._aprs_config.freq > 0:
@@ -2075,6 +2082,7 @@ class RigtopApp(App[None]):
         action = args[0].lower()
         if action == "on":
             qsy = []
+            freq_rejected = False
             if self._rig:
                 if not self._packet_active:
                     try:
@@ -2084,7 +2092,9 @@ class RigtopApp(App[None]):
                     self._saved_mode = self._rig.get_mode()
                 if self._rig.set_freq(int(cfg.freq * 1e6)):
                     qsy.append(f"{cfg.freq:.3f} MHz")
-                if self._rig.set_mode(cfg.mode):
+                else:
+                    freq_rejected = True  # e.g. an HF rig: leave its mode alone too
+                if not freq_rejected and self._rig.set_mode(cfg.mode):
                     qsy.append(cfg.mode)
             self._packet_active = True
             self._update_title()
@@ -2095,6 +2105,13 @@ class RigtopApp(App[None]):
             if self._rig is None:
                 self.notify(
                     f"Packet ON (no CAT: tune the radio to {cfg.freq:.3f} MHz {cfg.mode} yourself)",
+                    title="Packet",
+                    severity="warning",
+                )
+                return
+            if freq_rejected:
+                self.notify(
+                    f"Packet ON (rig did not accept {cfg.freq:.3f} MHz: mode unchanged)",
                     title="Packet",
                     severity="warning",
                 )
