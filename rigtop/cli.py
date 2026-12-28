@@ -592,14 +592,14 @@ def _say(message: object) -> None:
         _console.print(message)
 
 
-def _step(label: str, action: Callable[[], object]) -> None:
+def _step(label: str, action: Callable[[], object], *, announce: bool = True) -> None:
     """Run one shutdown step. A failure is logged and never skips the steps after it."""
-    if label:
+    if announce:
         _say(f"  [dim]{label}[/dim]")
     try:
         action()
     except Exception:
-        logger.exception("Shutdown step failed: {}", label or action)
+        logger.exception("Shutdown step failed: {}", label)
 
 
 def _release_ptt(rig: RigctldSource) -> None:
@@ -608,35 +608,41 @@ def _release_ptt(rig: RigctldSource) -> None:
 
 
 def _shutdown(res: AppResources) -> None:
-    _say(Rule("[dim]Shutting down[/dim]", style="dim"))
+    # Make the radio safe before printing anything: a console that blocks output (text selected
+    # in its window) would hold up everything after the first line.
     # Direwolf first: it can key the radio through rigctld, so PTT is released after it.
     if res.dw_client:
-        _step(f"Stopping Direwolf KISS client ({res.dw_client})", res.dw_client.close)
+        _step("Stopping Direwolf KISS client", res.dw_client.close, announce=False)
     if res.dw_launcher:
-        _step("Stopping Direwolf", res.dw_launcher.stop)
+        _step("Stopping Direwolf", res.dw_launcher.stop, announce=False)
     rig = res.rig
     if rig is not None:
         # Our rigctld is about to stop, and the TX watchdog with it: nothing could end a
         # transmission after this. A rigctld we did not start keeps serving its other clients,
         # so their transmission is not ours to cut.
         if res.launcher:
-            _step("Releasing PTT", lambda: _release_ptt(rig))
-        _step(f"Closing rig connection ({rig})", rig.close)
+            _step("Releasing PTT", lambda: _release_ptt(rig), announce=False)
+        _step("Closing rig connection", rig.close, announce=False)
     if res.launcher:
-        _step("Stopping rigctld", res.launcher.stop)
+        _step("Stopping rigctld", res.launcher.stop, announce=False)
+    _say(Rule("[dim]Shutting down[/dim]", style="dim"))
+    if rig is not None:
+        _say(f"  [dim]Closed rig connection ({rig})[/dim]")
+    if res.launcher:
+        _say("  [dim]Stopped rigctld[/dim]")
     if res.aprsd_inbox:
         inbox = res.aprsd_inbox
         _step("Stopping aprsd client", lambda: inbox.stop(wait=1.0))
     if res.aprsd_position:
         position = res.aprsd_position
-        _step("", lambda: position.stop(wait=1.0))
+        _step("Stopping aprsd position", lambda: position.stop(wait=1.0), announce=False)
     if res.rig_fix_poster:
         poster = res.rig_fix_poster
-        _step("", lambda: poster.stop(wait=1.0))
+        _step("Stopping rig-fix poster", lambda: poster.stop(wait=1.0), announce=False)
     if res.gps_fallback:
         _step("Closing GPS fallback", res.gps_fallback.close)
     for sink in res.sinks:
-        _step("" if getattr(sink, "tui", False) else f"Closing sink {sink}", sink.close)
+        _step(f"Closing sink {sink}", sink.close, announce=not getattr(sink, "tui", False))
     _say("[green]✓ Done.[/green]")
 
 

@@ -1645,16 +1645,30 @@ class RigtopApp(App[None]):
             await asyncio.sleep(2.0)
             self._refresh_conn_bar()
 
-    @work(thread=True, exclusive=False, name="prop-fetch")
     def _start_prop_fetch(self) -> None:
-        """Background thread: fetch propagation data on startup and every 15 minutes."""
+        """Fetch propagation data on startup and every 15 minutes, in the background.
+
+        A daemon thread, not a Textual thread worker: asyncio waits up to 300 s for workers
+        when the app exits, which would delay the PTT release and stopping rigctld.
+        """
+        threading.Thread(target=self._prop_fetch_loop, name="prop-fetch", daemon=True).start()
+
+    def _prop_fetch_loop(self) -> None:
         _PROP_INTERVAL = 900  # seconds
-        data = _fetch_propagation()
-        self.call_from_thread(self.query_one(PropagationPanel).render_data, data)
         while True:
-            _time.sleep(_PROP_INTERVAL)
             data = _fetch_propagation()
-            self.call_from_thread(self.query_one(PropagationPanel).render_data, data)
+            if not self.is_running:
+                return
+            try:
+                self.call_from_thread(self._show_propagation, data)
+            except Exception as e:
+                if not self.is_running:
+                    return  # the app ended while this was on its way
+                logger.warning("Propagation panel update failed: {}", e)
+            _time.sleep(_PROP_INTERVAL)
+
+    def _show_propagation(self, data: dict | None) -> None:
+        self.query_one(PropagationPanel).render_data(data)
 
     def _pick_position(self, rig) -> tuple[Position | None, str]:
         """Best position: rig GPS, then the gps2ip fallback, then the static position.
