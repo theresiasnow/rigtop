@@ -18,6 +18,23 @@ from rigtop.process_guard import kill_with_parent
 _KISSPORT_RE = re.compile(r"^\s*KISSPORT\s+(\d+)", re.IGNORECASE)
 
 
+# Direwolf config keywords that key the radio or make Direwolf transmit by itself.
+_TX_DIRECTIVES = frozenset(
+    {
+        "PTT",
+        "PBEACON",
+        "OBEACON",
+        "TBEACON",
+        "CBEACON",
+        "SMARTBEACON",
+        "SMARTBEACONING",
+        "DIGIPEAT",
+        "CDIGIPEAT",
+        "IGTXVIA",
+    }
+)
+
+
 def _default_install_path() -> str:
     return "c:\\direwolf" if sys.platform == "win32" else ""
 
@@ -115,12 +132,17 @@ class DirewolfLauncher:
             )
         return self.install_path / f"direwolf-{profile}.conf"
 
-    def generate_active_config(self, profile: str, beacon_enabled: bool = True) -> Path:
+    def generate_active_config(
+        self, profile: str, beacon_enabled: bool = True, *, receive_only: bool = False
+    ) -> Path:
         """Derive an active config from the source, writing it to *config_dir*.
 
         When *beacon_enabled* is False, TBEACON lines are commented out so
         Direwolf does not send RF position beacons.  The user's source file is
         never modified.  Returns the path of the written active config.
+
+        *receive_only* also comments out PTT, every kind of beacon and digipeating, so
+        that nothing (KISS clients included) can key the radio through Direwolf.
         """
         src = self.source_config(profile)
         if not src.is_file():
@@ -134,6 +156,10 @@ class DirewolfLauncher:
         lines = []
         for line in text.splitlines():
             stripped = line.lstrip()
+            keyword = stripped.split(maxsplit=1)[0].upper() if stripped else ""
+            if receive_only and keyword in _TX_DIRECTIVES:
+                lines.append("# [rigtop receive only] " + line)
+                continue
             if stripped.upper().startswith("TBEACON") and not stripped.startswith("#"):
                 if not beacon_enabled:
                     line = "# [rigtop beacon off] " + line
@@ -146,9 +172,11 @@ class DirewolfLauncher:
         self._active_config = out
         self._active_profile = profile
         logger.info(
-            "Wrote active Direwolf config: {} (TBEACON {})",
+            "Wrote active Direwolf config: {} ({})",
             out,
-            "enabled" if beacon_enabled else "disabled",
+            "receive only"
+            if receive_only
+            else f"TBEACON {'enabled' if beacon_enabled else 'disabled'}",
         )
         return out
 
@@ -306,11 +334,15 @@ class DirewolfLauncher:
         """Return the active profile name (e.g. 'aprs', 'bbs')."""
         return self._active_profile
 
-    def switch_config(self, profile: str, beacon_enabled: bool = True) -> None:
+    def switch_config(
+        self, profile: str, beacon_enabled: bool = True, *, receive_only: bool = False
+    ) -> None:
         """Generate an active config for *profile* and restart Direwolf if running."""
         was_running = self.running
         if was_running:
             self.stop()
-        self.generate_active_config(profile, beacon_enabled=beacon_enabled)
+        self.generate_active_config(
+            profile, beacon_enabled=beacon_enabled, receive_only=receive_only
+        )
         if was_running:
             self.start()

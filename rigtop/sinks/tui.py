@@ -24,8 +24,10 @@ from textual.widget import Widget
 from textual.widgets import Button, Header, Input, Label, RichLog, Select, Static
 from textual.worker import get_current_worker
 
-from rigtop.config import RigConfig
+from rigtop.config import RigConfig, SatellitesConfig
 from rigtop.geo import format_position, maidenhead
+from rigtop.sat_service import SatService, SatView
+from rigtop.sat_tracker import TrackState
 from rigtop.sinks import PositionSink, register_sink
 from rigtop.sinks.position_picker import (
     PICKER_KEY,
@@ -33,6 +35,7 @@ from rigtop.sinks.position_picker import (
     PositionPicker,
     unavailable_reason,
 )
+from rigtop.sinks.sat_panel import SatPanel
 from rigtop.sources import Position, rig_own_fix
 from rigtop.sources.rigctld import optional_read
 from rigtop.watchdog import TxWatchdog
@@ -758,6 +761,10 @@ class WaterfallPanel(Static):
 # ── Command completion ──────────────────────────────────────────────────────
 
 
+# Commands that would move the rig or start a transmitting modem during a satellite pass.
+_BLOCKED_BY_SATELLITE = frozenset({"aprs", "packet", "dw", "freq"})
+
+
 class CommandSuggester(Suggester):
     """Inline ghost-text completion for rigtop commands."""
 
@@ -789,6 +796,7 @@ class CommandSuggester(Suggester):
         "quit": [],
         "scan": [],
         "gps": [],
+        "sat": ["iss", "off", "so-50", "ao-91", "po-101", "rs-44"],
     }
 
     def __init__(self) -> None:
@@ -1357,6 +1365,14 @@ class RigtopApp(App[None]):
         padding: 0 1;
         border-title-color: $text-muted;
     }
+    SatPanel {
+        height: 8;  /* status + 5 satellites + 2 border: swaps with PropagationPanel */
+        border: round $surface;
+        padding: 0 1;
+        border-title-color: $text-muted;
+        border-subtitle-color: $warning;
+        display: none;
+    }
     WaterfallPanel {
         height: 1fr;
         border: round $surface;
@@ -1449,6 +1465,7 @@ class RigtopApp(App[None]):
         aprsd_send=None,
         aprsd_position=None,
         rig_fix_poster=None,
+        satellites: SatellitesConfig | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
@@ -1473,6 +1490,19 @@ class RigtopApp(App[None]):
         self._static_pos = static_pos
         self._watchdog = watchdog
         self._beacon_disabled = beacon_disabled
+
+        self._sat_config = satellites or SatellitesConfig()
+        self._sat = SatService(
+            self._sat_config,
+            rig,
+            launcher=dw_launcher,
+            beacon_enabled=lambda: not self._beacon_disabled,
+            on_view=lambda view: self.call_from_thread(self._show_satellites, view),
+            on_event=lambda severity, text: self.call_from_thread(
+                self.notify, text, title="Satellites", severity=severity, markup=False
+            ),
+            alive=lambda: self.is_running,
+        )
 
         # Poll state
         self._start_time = _time.monotonic()
@@ -1502,6 +1532,7 @@ class RigtopApp(App[None]):
                 if self._aprsd_position is not None:
                     yield PositionLine(self._aprsd_position, self._rig_fix, id="gps-source")
         yield PropagationPanel(id="prop-panel")
+        yield SatPanel(id="sat-panel")
         yield WaterfallPanel(id="waterfall")
         if self._rig is not None:
             yield RigControlPanel(self._rig, id="ctrl-panel")
@@ -1534,6 +1565,8 @@ class RigtopApp(App[None]):
         self._start_poll()
         self._start_conn_refresh()
         self._start_prop_fetch()
+        if self._sat_config.show:
+            self._show_sat_panel(True)
         self.query_one("#cmd-input", Input).focus()
 
     def on_rig_command_panel_control_changed(self, msg: RigCommandPanel.ControlChanged) -> None:
@@ -1591,11 +1624,13 @@ class RigtopApp(App[None]):
             badges.append(f"Mode: APRS{detail}")
         elif self._packet_active:
             badges.append("Mode: PACKET")
-        elif self._dw_running:
+        elif self._dw_running and not self._sat.holds_modem:
             # DW running without a named mode (e.g. :dw aprs used directly)
             cfg = (self._dw_launcher.active_config or "") if self._dw_launcher else ""
             profile = cfg.replace("direwolf-", "").replace(".conf", "").upper()
             badges.append(f"Mode: {profile}" if profile else "DW")
+        if self._sat.state is TrackState.TRACKING:
+            badges.append("SAT")
         if self._wd_release_failed:
             badges.append("⚠ PTT RELEASE FAILED")
         elif self._wd_rekeying:
@@ -1827,6 +1862,8 @@ class RigtopApp(App[None]):
         gps_src: str = data.get("gps_src", "")
         source_label: str = data.get("source_label", "")
         location: dict | None = data.get("location")
+        if pos is not None:
+            self._sat.position = pos  # keeps the last known one when the GPS drops out
 
         # Watchdog state/alerts (the watchdog itself ran on the poll thread)
         self._apply_wd_state(data)
@@ -1973,11 +2010,19 @@ class RigtopApp(App[None]):
             "info": lambda _: self._cmd_info(),
             "help": lambda _: self._cmd_help(),
             "gps": lambda _: self.action_gps_picker(),
+            "sat": self._cmd_sat,
             "scan": lambda _: self._cmd_scan(),
             "q": lambda _: self.action_quit(),
             "quit": lambda _: self.action_quit(),
         }
         fn = dispatch.get(cmd)
+        if args and cmd in _BLOCKED_BY_SATELLITE and self._sat.holds_modem:
+            self.notify(
+                f":{cmd} would retune the rig or start the modem: :sat off first",
+                title="Satellites",
+                severity="warning",
+            )
+            return
         if fn:
             try:
                 fn(args)
@@ -2557,9 +2602,52 @@ class RigtopApp(App[None]):
             "info",
             "scan",
             "gps (or F2: GPS source via aprsd)",
+            "sat [<name> [channel]|off]",
             "q",
         )
         self.notify("  ".join(cmds) + "\n':' = command line", title="Commands", timeout=8)
+
+    # ── Satellites ───────────────────────────────────────────────────────────
+
+    def _show_sat_panel(self, show: bool) -> None:
+        self.query_one(SatPanel).display = show
+        self.query_one(PropagationPanel).display = not show
+        self._sat.visible = show
+        if show:
+            self._sat.start()
+
+    def _show_satellites(self, view: SatView) -> None:
+        self.query_one(SatPanel).render_data(view)
+        self._update_title()
+
+    def _cmd_sat(self, args: list[str]) -> None:
+        if not args:
+            self._show_sat_panel(not self.query_one(SatPanel).display)
+            return
+        if args[0].lower() == "off":
+            if self._sat.state is TrackState.IDLE:
+                self.notify("Not tracking a satellite", title="Satellites")
+            self._sat.stop_tracking()
+            return
+        channel = self._sat.find(*args[:2])
+        if channel is None:
+            names = [c for c in self._sat.channels if c.sat.upper() == args[0].upper()]
+            known = (
+                f"{args[0].upper()} channels: {', '.join(c.name for c in names)}"
+                if names
+                else f"Satellites: {', '.join(dict.fromkeys(c.sat for c in self._sat.channels))}"
+            )
+            self.notify(known, title="Satellites", severity="warning", markup=False)
+            return
+        self._show_sat_panel(True)
+        if self._rig is None:
+            self.notify(
+                f"No CAT: tune to {channel.freq:.3f} MHz {channel.mode} yourself",
+                title="Satellites",
+                severity="warning",
+            )
+            return
+        self._sat.track(channel)
 
     def _cmd_scan(self) -> None:
         def _run() -> None:
@@ -2597,9 +2685,13 @@ class RigtopApp(App[None]):
 
         def _do() -> None:
             try:
-                lnchr.switch_config(profile, beacon_enabled=beacon_enabled)
-                if not lnchr.running:
-                    lnchr.start()
+                with self._sat.modem_lock:
+                    if self._sat.holds_modem:
+                        logger.warning("Direwolf not switched: the rig is on a satellite")
+                        return
+                    lnchr.switch_config(profile, beacon_enabled=beacon_enabled)
+                    if not lnchr.running:
+                        lnchr.start()
             except (FileNotFoundError, RuntimeError) as e:
                 self.call_from_thread(
                     self.notify,
@@ -2615,6 +2707,8 @@ class RigtopApp(App[None]):
         lnchr = self._dw_launcher
         if lnchr is None or not lnchr.running:
             return
+        if self._sat.holds_modem:
+            return  # receive only now; the new setting applies when it is restored
         profile = lnchr._active_profile
         if profile is None:
             return
@@ -2622,9 +2716,12 @@ class RigtopApp(App[None]):
 
         def _do() -> None:
             try:
-                lnchr.generate_active_config(profile, beacon_enabled=enabled)
-                lnchr.stop()
-                lnchr.start()
+                with self._sat.modem_lock:
+                    if self._sat.holds_modem:
+                        return
+                    lnchr.generate_active_config(profile, beacon_enabled=enabled)
+                    lnchr.stop()
+                    lnchr.start()
             except Exception as e:
                 self.call_from_thread(self.notify, str(e), "Direwolf error", 6)
 

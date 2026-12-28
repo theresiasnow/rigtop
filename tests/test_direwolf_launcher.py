@@ -116,3 +116,32 @@ class TestGenerateActiveConfig:
         assert lnchr._active_profile is None
         lnchr.generate_active_config("aprs", beacon_enabled=True)
         assert lnchr._active_profile == "aprs"
+
+
+class TestReceiveOnly:
+    TX_LINES = (
+        "PTT COM5 RTS",
+        "  ptt RIG 2 localhost:4532",
+        "PBEACON delay=1 every=30",
+        "tbeacon delay=1",
+        "SMARTBEACONING 60 2:00 5 15:00 0:15 30 255",
+        "DIGIPEAT 0 0 ^WIDE[3-7]-[1-7]$ ^WIDE[12]-[12]$",
+        "IGTXVIA 0 WIDE1-1",
+    )
+    RX_LINES = ("ADEVICE plughw:1,0", "MODEM 1200", "KISSPORT 8001", "IGSERVER euro.aprs2.net")
+
+    def test_nothing_can_key_the_radio(self, tmp_path):
+        src = tmp_path / "direwolf-aprs.conf"
+        src.write_text("\n".join((*self.RX_LINES, "", *self.TX_LINES)) + "\n", encoding="utf-8")
+        lnchr = DirewolfLauncher(install_path=str(tmp_path), config_dir=tmp_path / "out")
+        (tmp_path / "out").mkdir(exist_ok=True)
+        out = lnchr.generate_active_config("aprs", receive_only=True)
+        active = [
+            line
+            for line in out.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("#")
+        ]
+        assert [line for line in active if line] == list(self.RX_LINES)
+        # A normal config afterwards has all of it again.
+        normal = lnchr.generate_active_config("aprs").read_text(encoding="utf-8")
+        assert all(line in normal.splitlines() for line in self.TX_LINES)

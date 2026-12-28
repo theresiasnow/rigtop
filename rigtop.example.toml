@@ -191,6 +191,19 @@ tx_timeout = 120       # seconds (minimum 10)
 # aprs_config   = "c:\\direwolf\\direwolf-aprs-digirig.conf"
 # packet_config = "c:\\direwolf\\direwolf-packet-digirig.conf"
 
+# --- Satellites (optional; :sat works without this) ---
+# [satellites]
+# show = true            # show the pass panel at startup (instead of Propagation)
+# min_elevation = 10     # hide passes that stay lower than this (degrees)
+#
+# [[satellites.channel]] # replaces the built-in channel with the same sat + name, or adds one
+# sat = "ISS"
+# norad = 25544
+# name = "aprs"
+# freq = 145.825         # downlink in MHz
+# mode = "FM"
+# packet = true          # run Direwolf (receive only) during the pass
+
 # --- Packet BBS ---
 # Quick QSY to packet BBS frequency via :bbs on / :bbs off in the TUI.
 # Saves and restores previous freq/mode automatically.

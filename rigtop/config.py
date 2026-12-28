@@ -183,6 +183,25 @@ class AprsConfig(BaseModel):
     qsy_on_start: bool = True  # with enabled: also QSY when rigtop starts, not only on :aprs on
 
 
+class SatChannelConfig(BaseModel):
+    """One satellite downlink, for :sat (receive only)."""
+
+    sat: str = Field(pattern=r"^\S+$")  # name typed in :sat, e.g. ISS
+    norad: int = Field(gt=0)  # NORAD catalog number
+    name: str = Field(default="voice", pattern=r"^\S+$")
+    freq: float = Field(gt=0)  # downlink in MHz, without Doppler
+    mode: str = "FM"  # rig mode
+    packet: bool = False  # 1200 baud packet: run Direwolf (receive only) during the pass
+
+
+class SatellitesConfig(BaseModel):
+    """Satellite pass panel and tracking."""
+
+    show: bool = False  # show the panel (instead of Propagation) at startup
+    min_elevation: float = Field(default=10, ge=0, lt=90)  # hide passes lower than this
+    channel: list[SatChannelConfig] = Field(default_factory=list)  # added to the built-in ones
+
+
 # An aprsd position source name (`[[position.source]] name`), as aprsd itself validates it.
 POSITION_SOURCE_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
 
@@ -290,6 +309,7 @@ class Config(BaseModel):
     aprs: AprsConfig | None = None
     bbs: BbsConfig | None = None
     aprsd: AprsdConfig | None = None
+    satellites: SatellitesConfig = Field(default_factory=SatellitesConfig)
     direwolf: DirewolfConfig | None = None
     watchdog: WatchdogConfig | None = None
     sinks: list[SinkConfig] = Field(default_factory=lambda: [SinkConfig(type="tui")])
@@ -420,6 +440,7 @@ def load_config(path: Path | None) -> Config:
         aprs=AprsConfig(**aprs_raw) if aprs_raw else None,
         bbs=BbsConfig(**bbs_raw) if bbs_raw else None,
         aprsd=aprsd,
+        satellites=SatellitesConfig(**data.get("satellites", {})),
         direwolf=DirewolfConfig(**direwolf_raw) if direwolf_raw else None,
         watchdog=WatchdogConfig(**watchdog_raw) if watchdog_raw else None,
         sinks=sinks,
