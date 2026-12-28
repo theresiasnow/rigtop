@@ -1,3 +1,9 @@
+## v0.22.0 (2026-12-28)
+
+### Feat
+
+- **sat**: show satellite passes and follow them with the rig (receive only) (#94)
+
 ## v0.21.0 (2026-12-28)
 
 ### Feat
