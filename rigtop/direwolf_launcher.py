@@ -13,6 +13,8 @@ from pathlib import Path
 
 from loguru import logger
 
+from rigtop.process_guard import kill_with_parent
+
 _KISSPORT_RE = re.compile(r"^\s*KISSPORT\s+(\d+)", re.IGNORECASE)
 
 
@@ -207,6 +209,7 @@ class DirewolfLauncher:
             stderr=subprocess.STDOUT,
             **kwargs,
         )
+        kill_with_parent(self._proc)
         if self._proc.stdout:
             self._stderr_thread = threading.Thread(
                 target=self._read_output,
