@@ -207,15 +207,15 @@ class TestCli:
         made = []
 
         class Src:
-            def __init__(self, host, port):
-                made.append((host, port))
+            def __init__(self, host, port, ic705):
+                made.append((host, port, ic705))
 
             def connect(self):
                 pass
 
         monkeypatch.setattr(cli, "RigctldSource", Src)
         assert cli._connect_rig(_cfg(has_cat=True), None) is not None
-        assert made == [("127.0.0.1", 4532)]
+        assert made == [("127.0.0.1", 4532, False)]
 
     def test_rigctld_is_not_started_without_cat_even_if_configured(self, monkeypatch):
         monkeypatch.setattr(cli, "RigctldLauncher", _Boom)

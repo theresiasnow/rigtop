@@ -429,33 +429,35 @@ legacy form, which is **off unless enabled**: `[position.ic705]` with `enabled =
 `position` capability and then sends `POST /v1/position` with
 `{lat, lon, time, source, kind: "local", alt?}`.
 
-- **Only the rig's own fix is posted**: what rigctld's `get_position` returns on the session
-  RigTop already has. Never RigTop's static position, the GPS2IP fallback, or anything from APRS
-  traffic. If rigctld returns no position, nothing is posted, so aprsd's `max_age` (default 30 s)
-  lets the source go stale honestly. Non-finite numbers, out-of-range latitude/longitude and 0,0
-  are never posted; an altitude outside -1000..100000 m is left out of the post.
-- **The radio's report carries no fix validity.** Hamlib's `get_position` has latitude, longitude
-  and altitude only: no fix status, satellite count or GPS time. An IC-705 that lost its lock, or
-  whose GPS Select is Manual, keeps answering with its last-known or typed position, and RigTop
-  cannot tell that from a live fix by the answer alone. A held or manual position is detected only
-  by **not changing**: a position bit-for-bit identical (lat, lon and altitude) for longer than
-  `max(60 s, 12 x post_interval)` is no longer posted (no extra CAT traffic), the line says `rig
-  position not changing (no GPS lock?), not posting`, and aprsd's `max_age` expires the source
-  honestly. Posting resumes the moment the position changes. A receiver with a real lock jitters,
-  so it does not trip this; a perfectly constant answer that is in fact live would, which is the
-  price of having no fix status.
+- **Only the rig's own fix is posted**: the IC-705's GPS, read with its CI-V command `23 00` on
+  the rigctld session RigTop already has (Hamlib itself has no command for it). Keep the radio's
+  `CI-V USB Echo Back` OFF and its CI-V address at the default A4h, and connect it by USB: IC-705
+  firmware is reported not to answer `23 00` over Wi-Fi. Never RigTop's static position, the
+  GPS2IP fallback, or anything from APRS traffic. If the radio has no position, nothing is posted,
+  so aprsd's `max_age` (default 30 s) lets the source go stale honestly. Non-finite numbers,
+  out-of-range latitude/longitude and 0,0 are never posted; an altitude outside -1000..100000 m is
+  left out of the post.
+- **The radio's report carries no fix validity.** It has no fix status or satellite count, but it
+  does have the GPS time: a position without one, or whose time stands still for 10 s, is not
+  used. An IC-705 whose GPS Select is Manual may still answer with the typed position and a
+  running clock. That is detected only by **not changing**: a position bit-for-bit identical (lat,
+  lon and altitude) for longer than `max(60 s, 12 x post_interval)` is no longer posted (no extra
+  CAT traffic), the line says `rig position not changing (no GPS lock?), not posting`, and aprsd's
+  `max_age` expires the source honestly. Posting resumes the moment the position changes. A
+  receiver with a real lock jitters, so it does not trip this; a perfectly constant answer that is
+  in fact live would, which is the price of having no fix status.
 - **`time` is the host's UTC clock when RigTop read the position from the rig** (whole seconds,
-  ending in `Z`). rigctld does not give the GPS time, so it is not the satellite time. aprsd
-  refuses a fix more than its `clock_skew` ahead or older than its `max_age`, so RigTop and aprsd
-  should agree on the clock (same host: they do). A reading is not posted once it is older than
-  10 s or twice the poll interval plus 1 s, whichever is longer, and never beyond 20 s (the poll
-  loop stalled). aprsd's per-source `max_age` (`[[position.source]] max_age`, else
-  `[position] max_age`, default 30 s) must be longer than that age limit plus `post_interval`.
-  RigTop cannot see aprsd's per-source value: a reading older than the source's window is refused
-  with `422 invalid_fix` (aprsd then also drops that source's earlier fix, which has aged out of
-  such a short window anyway). RigTop shows `aprsd refused the rig fix (invalid_fix)`, does not
-  back off for it, and posts the next fresh reading on the normal cadence, so the source recovers
-  by itself; configure a longer `max_age` to avoid the refusals.
+  ending in `Z`). It is not the satellite time. aprsd refuses a fix more than its `clock_skew`
+  ahead or older than its `max_age`, so RigTop and aprsd should agree on the clock (same host:
+  they do). A reading is not posted once it is older than 10 s or twice the poll interval plus 1
+  s, whichever is longer, and never beyond 20 s (the poll loop stalled). aprsd's per-source
+  `max_age` (`[[position.source]] max_age`, else `[position] max_age`, default 30 s) must be
+  longer than that age limit plus `post_interval`. RigTop cannot see aprsd's per-source value: a
+  reading older than the source's window is refused with `422 invalid_fix` (aprsd then also drops
+  that source's earlier fix, which has aged out of such a short window anyway). RigTop shows
+  `aprsd refused the rig fix (invalid_fix)`, does not back off for it, and posts the next fresh
+  reading on the normal cadence, so the source recovers by itself; configure a longer `max_age` to
+  avoid the refusals.
 - It reposts every `post_interval` seconds while fresh fixes arrive (never faster than 2 s) and
   posts each reading once, never a time older than the last one posted: if the host clock steps
   back, the line says `rig fix not posted: host clock went back` until readings are newer again.

@@ -4,17 +4,17 @@ RigTop owns the rigctld session, so it is the one place that can read the radio'
 without a second hardware owner. aprsd accepts that fix for a configured source of
 `type = "api"` (default name `ic705`). This module only forwards it:
 
-- only a fix read from the rig itself (rigctld `get_position`) is ever offered: never RigTop's
+- only a fix read from the rig itself (`RigctldSource.get_position`) is ever offered: never RigTop's
   static position, the GPS2IP fallback or anything seen in APRS traffic. No fix, nothing posted,
   so aprsd's `max_age` lets the source go stale honestly;
-- rigctld gives no GPS time, so `time` is the host's UTC clock at the moment the position was
+- `Position` carries no GPS time, so `time` is the host's UTC clock at the moment the position was
   read from the rig (whole seconds, `...Z`);
 - the poll loop only calls `offer()` (a lock and an assignment). A dedicated thread posts the
   latest reading through `request_json`, the one HTTP path to aprsd, with bounded timeouts and
   backoff; it makes no CAT connection and transmits nothing;
-- Hamlib's `get_position` carries latitude, longitude and altitude only: no fix status, satellite
-  count or GPS time. A radio that lost its lock, or is set to a manual position, keeps answering
-  with its last-known/typed position, which looks like a fix. The one signal here is that such a
+- a rig position has no fix status. `RigctldSource` drops an IC-705 fix whose GPS time stands
+  still, but a radio set to a manual position may keep answering with it, which looks like a fix.
+  The one signal here is that such a
   position never changes, so a position identical for longer than HELD_FIX_MIN (or
   HELD_FIX_POSTS post intervals, if longer) is no longer posted and the view says so; aprsd's
   `max_age` then lets the source go stale honestly. A changed position resumes posting at once;

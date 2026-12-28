@@ -41,6 +41,7 @@ from rigtop.sources.gps2ip import Gps2ipSource
 from rigtop.sources.rigctld import RigctldSource
 
 _console = Console(highlight=False)
+HAMLIB_IC705 = 3085
 
 # ---------------------------------------------------------------------------
 # Resources dataclass — everything that needs to be shut down on exit
@@ -360,6 +361,14 @@ def _make_dw_launcher(
     return launcher, buf
 
 
+def _is_ic705(cfg: Config) -> bool:
+    """The model rigctld is started with decides; without one (rigctld runs elsewhere), the name."""
+    rigctld = cfg.effective_rigctld()
+    if rigctld is not None:
+        return rigctld.model == HAMLIB_IC705
+    return "ic705" in re.sub(r"[^a-z0-9]", "", cfg.rig.name.lower())
+
+
 def _connect_rig(cfg: Config, launcher: RigctldLauncher | None) -> RigctldSource | None:
     """Connect to rigctld; exit on failure. None for a rig with ``has_cat = false``."""
     if not cfg.rig.has_cat:
@@ -371,7 +380,7 @@ def _connect_rig(cfg: Config, launcher: RigctldLauncher | None) -> RigctldSource
         f"  [cyan][5/8][/cyan] Connecting to rig"
         f" ([bold]{_esc(cfg.rig.name)}[/bold] @ {cfg.rig.host}:{cfg.rig.port})…"
     )
-    rig = RigctldSource(host=cfg.rig.host, port=cfg.rig.port)
+    rig = RigctldSource(host=cfg.rig.host, port=cfg.rig.port, ic705=_is_ic705(cfg))
     try:
         rig.connect()
     except (ConnectionRefusedError, OSError) as e:
