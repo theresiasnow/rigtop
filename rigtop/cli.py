@@ -417,9 +417,12 @@ def _wire_tui_sink(
 
 
 def _apply_qsy(cfg: Config, rig: RigctldSource | None) -> None:
-    """QSY to APRS frequency/mode on startup if [aprs] is enabled."""
+    """QSY to APRS frequency/mode on startup if [aprs] is enabled with qsy_on_start."""
     if not (cfg.aprs and cfg.aprs.enabled):
         _console.print("  [cyan][6/8][/cyan] QSY [dim]— skipped (use :aprs on / :packet on)[/dim]")
+        return
+    if not cfg.aprs.qsy_on_start:
+        _console.print("  [cyan][6/8][/cyan] QSY [dim]— skipped (qsy_on_start = false)[/dim]")
         return
     if rig is None:
         _console.print("  [cyan][6/8][/cyan] QSY [dim]— skipped (no CAT control)[/dim]")

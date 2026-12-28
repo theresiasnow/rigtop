@@ -238,6 +238,19 @@ class TestCli:
     def test_qsy_is_skipped_without_a_rig(self):
         cli._apply_qsy(_cfg(has_cat=False, aprs=True), None)  # must not raise
 
+    @pytest.mark.parametrize("on_start", [True, False])
+    def test_startup_tunes_the_rig_only_when_qsy_on_start(self, tmp_path, on_start):
+        f = tmp_path / "rigtop.toml"
+        f.write_text(
+            '[aprs]\nenabled = true\nfreq = 144.8\nqsy_mode = "FM"\n'
+            f"qsy_on_start = {str(on_start).lower()}\n",
+            encoding="utf-8",
+        )
+        rig = MagicMock()
+        cli._apply_qsy(load_config(f), rig)
+        assert rig.set_freq.called is on_start
+        assert rig.set_mode.called is on_start
+
     def test_shutdown_without_a_rig(self):
         cli._shutdown(cli.AppResources(rig=None))  # must not raise
 

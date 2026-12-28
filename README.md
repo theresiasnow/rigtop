@@ -138,13 +138,15 @@ port = 11123
 
 ### APRS settings
 
-QSY rig to the APRS frequency and mode when `:aprs on` is used. Optional.
+QSY rig to the APRS frequency and mode when `:aprs on` is used and, with `enabled = true`, when
+rigtop starts. Set `qsy_on_start = false` to leave the rig alone at startup. Optional.
 
 ```toml
 [aprs]
-enabled = false       # QSY only happens on :aprs on
+enabled = false       # true: also QSY when rigtop starts
 freq = 144.800        # MHz (EU: 144.800, NA: 144.390)
 qsy_mode = "FM"
+qsy_on_start = true   # false: QSY only on :aprs on, even when enabled
 ```
 
 ### Packet BBS
