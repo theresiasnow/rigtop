@@ -19,6 +19,7 @@ log_level = "WARNING" # DEBUG, INFO, WARNING, ERROR (also controls rigctld -v)
 #   att_steps     — ATT dB steps your radio supports (default [0,6,12,18])
 #   att_settable  — false if hamlib can't set ATT on your radio (IC-705: false)
 #   modes         — modes shown in the dropdown (omit unsupported ones)
+#   sync_clock    — true to set the radio's clock from the PC at startup when it is wrong
 #   has_data_modes — false to hide the Data button (for radios without PKT modes)
 #   has_cat        — false for a radio with no CAT/rigctld: rigtop then shows position and APRS only
 

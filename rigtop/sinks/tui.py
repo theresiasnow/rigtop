@@ -26,6 +26,7 @@ from textual.worker import get_current_worker
 
 from rigtop.config import RigConfig, SatellitesConfig
 from rigtop.geo import format_position, maidenhead
+from rigtop.rig_clock import RigClock
 from rigtop.sat_service import SatService, SatView
 from rigtop.sat_tracker import TrackState
 from rigtop.sinks import PositionSink, register_sink
@@ -796,6 +797,7 @@ class CommandSuggester(Suggester):
         "quit": [],
         "scan": [],
         "gps": [],
+        "clock": ["set"],
         "sat": ["iss", "off", "so-50", "ao-91", "po-101", "rs-44"],
     }
 
@@ -1504,6 +1506,14 @@ class RigtopApp(App[None]):
             alive=lambda: self.is_running,
         )
 
+        self._clock = RigClock(
+            rig,
+            lambda severity, text: self.call_from_thread(
+                self.notify, text, title="Radio clock", severity=severity, timeout=10, markup=False
+            ),
+            alive=lambda: self.is_running,
+        )
+
         # Poll state
         self._start_time = _time.monotonic()
         # Watchdog runs on the poll thread from raw PTT reads; the display hold below
@@ -1567,6 +1577,8 @@ class RigtopApp(App[None]):
         self._start_prop_fetch()
         if self._sat_config.show:
             self._show_sat_panel(True)
+        if self._rig is not None and self._rig_config is not None and self._rig_config.sync_clock:
+            self._run_clock(self._clock.check_at_startup)
         self.query_one("#cmd-input", Input).focus()
 
     def on_rig_command_panel_control_changed(self, msg: RigCommandPanel.ControlChanged) -> None:
@@ -2011,6 +2023,7 @@ class RigtopApp(App[None]):
             "help": lambda _: self._cmd_help(),
             "gps": lambda _: self.action_gps_picker(),
             "sat": self._cmd_sat,
+            "clock": self._cmd_clock,
             "scan": lambda _: self._cmd_scan(),
             "q": lambda _: self.action_quit(),
             "quit": lambda _: self.action_quit(),
@@ -2603,9 +2616,34 @@ class RigtopApp(App[None]):
             "scan",
             "gps (or F2: GPS source via aprsd)",
             "sat [<name> [channel]|off]",
+            "clock [set]",
             "q",
         )
         self.notify("  ".join(cmds) + "\n':' = command line", title="Commands", timeout=8)
+
+    # ── Radio clock ──────────────────────────────────────────────────────────
+
+    def _run_clock(self, job) -> None:
+        """Run *job* in a daemon thread: it can wait a minute, and must not delay the exit."""
+
+        def _run() -> None:
+            try:
+                job()
+            except Exception as e:
+                if self.is_running:
+                    logger.exception("Radio clock: {}", e)
+
+        threading.Thread(target=_run, name="rig-clock", daemon=True).start()
+
+    def _cmd_clock(self, args: list[str]) -> None:
+        if self._rig is None:
+            self.notify("No CAT: the radio clock cannot be reached", severity="warning")
+        elif not args:
+            self._run_clock(self._clock.show)
+        elif [a.lower() for a in args] == ["set"]:
+            self._run_clock(self._clock.set)
+        else:
+            self.notify("Usage: clock [set]", severity="warning")
 
     # ── Satellites ───────────────────────────────────────────────────────────
 

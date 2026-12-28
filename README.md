@@ -323,6 +323,7 @@ The TUI uses a vim-style command interface. Press `:` to enter command mode.
 | `:dw` | `[aprs\|bbs]` | Show Direwolf status or switch config profile |
 | `:msg` / `:send` | `CALL text` | Send an APRS message via APRS-IS |
 | `:gps` / `F2` | | Choose the own-position (GPS) source through aprsd (see below) |
+| `:clock` | `[set]` | Compare the radio's clock with the PC, or set it (see below) |
 | `:sat` | `[<name> [channel]\|off]` | Satellite passes; tune to one and follow its Doppler (see below) |
 | `:scan` | | Scan LAN for radio services (rigctld, etc.) |
 | `:info` | | Show rig connection info, frequency, mode, grid |
@@ -362,6 +363,26 @@ rigtop keeps working and `F2` says why it is unavailable. With `--console` only 
 summary is printed, when the source, fix state, selection or note changes (not as the reading
 ages). Polling uses `[aprsd] poll_interval` (at least 2 s); rigtop only calls aprsd's REST API for
 this and never opens a GPS device itself.
+
+### Radio clock
+
+For a radio that forgets the time when it is off, e.g. an IC-7300 with a worn-out backup battery:
+
+```toml
+[[rig]]
+name = "ic-7300"
+sync_clock = true   # default false
+```
+
+At startup rigtop then compares the radio's clock with the PC and sets it if it is wrong. If the radio
+is off, the check waits until it answers. `:clock` shows both clocks, `:clock set` sets it by hand.
+
+- The radio takes no seconds, so rigtop sends the time as the next minute starts (up to 60 s later).
+- It sets local time and the UTC offset, then reads the clock back. It never does so during TX.
+- A radio you keep on UTC is left alone as long as its UTC offset is 0 and the time is right. For the
+  same reason a change to or from summer time is not corrected by itself: use `:clock set`.
+- It needs a radio whose clock Hamlib can set, such as the IC-7300, IC-705 and IC-9700, and a PC with
+  the right time.
 
 ### Satellites
 
