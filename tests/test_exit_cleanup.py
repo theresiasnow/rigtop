@@ -35,6 +35,25 @@ time.sleep(60)
 """
 
 
+# Runs the real TUI headless with its real background workers and quits it after a second.
+QUIT = """
+import sys, time
+import rigtop.sinks.tui as tui
+
+fetched = []
+def fetch():
+    fetched.append(1)
+    if sys.argv[1] == "fetching":
+        time.sleep(60)  # a slow server: the user quits while the request is in flight
+tui._fetch_propagation = fetch
+
+app = tui.RigtopApp(rig=None, sinks=[])
+app.call_later(lambda: app.set_timer(1.0, app.action_quit))
+app.run(headless=True)
+print("cleanup reached", len(fetched), flush=True)
+"""
+
+
 class Recorder:
     """Stands in for the rig, launchers and sinks; writes every call to one shared list."""
 
@@ -81,6 +100,20 @@ def test_the_child_dies_when_rigtop_is_killed(which, tmp_path):
         parent.stdout.close()
 
 
+@pytest.mark.parametrize("propagation", ["idle", "fetching"])
+def test_quitting_the_tui_reaches_the_cleanup_and_ends_promptly(propagation):
+    # A worker that ignores the exit holds App.run() for 300 s and the interpreter for longer.
+    done = subprocess.run(
+        [sys.executable, "-c", QUIT, propagation],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split()[-3:] == ["cleanup", "reached", "1"]
+
+
 class TestShutdown:
     def test_ptt_is_released_before_the_rig_connection_and_rigctld_go_away(self):
         calls: list[str] = []
@@ -88,6 +121,22 @@ class TestShutdown:
             cli.AppResources(rig=Recorder(calls, "rig"), launcher=Recorder(calls, "rigctld"))
         )
         assert calls == ["rig.ptt_off", "rig.close", "rigctld.stop"]
+
+    def test_nothing_is_printed_until_the_radio_is_safe(self, monkeypatch):
+        # A console with text selected blocks every write until the selection is cleared.
+        calls: list[str] = []
+        monkeypatch.setattr(cli._console, "print", lambda *a, **k: calls.append("print"))
+        cli._shutdown(
+            cli.AppResources(
+                rig=Recorder(calls, "rig"),
+                dw_client=Recorder(calls, "kiss"),
+                dw_launcher=Recorder(calls, "direwolf"),
+                launcher=Recorder(calls, "rigctld"),
+            )
+        )
+        safe = ["kiss.close", "direwolf.stop", "rig.ptt_off", "rig.close", "rigctld.stop"]
+        assert calls[: len(safe)] == safe
+        assert "print" in calls
 
     def test_direwolf_is_stopped_before_ptt_is_released(self):
         # Direwolf can key through our rigctld: stopped mid-packet after the release, it
