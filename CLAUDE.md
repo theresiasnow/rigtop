@@ -16,6 +16,9 @@ rigtop/
   cli.py           # main() + phase helper functions, AppResources dataclass
   config.py        # Pydantic config models + TOML loader
   geo.py           # maidenhead, NMEA sentence builders, format_position
+  satellites.py    # passes, look angles, Doppler, orbit cache (CelesTrak); no rig, no UI
+  sat_tracker.py   # follow one pass with the rig (receive only); owned by one thread
+  sat_service.py   # satellite threads, pass list, receive-only Direwolf during a pass
   zones.py         # CQ/IARU zone + country lookup from lat/lon (reverse_geocoder)
   sources/
     rigctld.py     # TCP connection to rigctld
@@ -23,6 +26,7 @@ rigtop/
     direwolf.py    # Direwolf KISS TCP client
   sinks/
     tui.py         # Textual TUI (RigtopApp, StationPanel, RigPanel, ConnectionBar)
+    sat_panel.py   # satellite pass panel
     aprsis.py      # APRS-IS TCP sink + beacon
     nmea.py        # NMEA serial / TCP server sink
     gpsd.py        # gpsd JSON TCP server sink

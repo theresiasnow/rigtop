@@ -812,6 +812,7 @@ def main() -> None:
                 aprsd_send=aprsd_send,
                 aprsd_position=aprsd_position,
                 rig_fix_poster=rig_fix_poster,
+                satellites=cfg.satellites,
             )
             app.run(mouse=cfg.mouse)
         else:

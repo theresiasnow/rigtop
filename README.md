@@ -20,6 +20,7 @@ Auto-starts `rigctld`, auto-falls back to GPS2IP when the rig has no GPS fix.
 - **rigctld launcher** — auto-starts rigctld from config (model, serial port, baud, PTT)
 - **CI-V proxy** — Icom CI-V serial proxy so HRD/other CAT software shares the rig via rigctld
 - **TUI commands** — vim-style `:command` interface for rig control, APRS toggling, log filtering
+- **Satellites** — next passes of the ISS and FM satellites, with receive-only tuning and Doppler correction (`:sat`)
 - **TX watchdog** — forces PTT off if the radio transmits continuously beyond a timeout (protects against stuck TX)
 
 ## Terminal
@@ -51,6 +52,11 @@ then drag the shortcut onto a Windows Terminal tab.
 ```bash
 uv sync
 ```
+
+This also installs the Python packages rigtop needs (listed in `pyproject.toml`). One of them does
+the orbit math for `:sat`: [sgp4](https://pypi.org/project/sgp4/) (MIT), which computes satellite
+positions locally from the CelesTrak orbits. It needs no other packages and no network access. After
+updating from a version without satellites, run `uv sync` again to get it.
 
 ## Quick start
 
@@ -317,6 +323,7 @@ The TUI uses a vim-style command interface. Press `:` to enter command mode.
 | `:dw` | `[aprs\|bbs]` | Show Direwolf status or switch config profile |
 | `:msg` / `:send` | `CALL text` | Send an APRS message via APRS-IS |
 | `:gps` / `F2` | | Choose the own-position (GPS) source through aprsd (see below) |
+| `:sat` | `[<name> [channel]\|off]` | Satellite passes; tune to one and follow its Doppler (see below) |
 | `:scan` | | Scan LAN for radio services (rigctld, etc.) |
 | `:info` | | Show rig connection info, frequency, mode, grid |
 | `:help` | | Show command list |
@@ -355,6 +362,46 @@ rigtop keeps working and `F2` says why it is unavailable. With `--console` only 
 summary is printed, when the source, fix state, selection or note changes (not as the reading
 ages). Polling uses `[aprsd] poll_interval` (at least 2 s); rigtop only calls aprsd's REST API for
 this and never opens a GPS device itself.
+
+### Satellites
+
+`:sat` shows the next passes of the ISS and a few FM satellites over your position, in place of
+the Propagation panel. `:sat iss` tunes the rig when the ISS rises, follows the Doppler shift
+until it sets, and then puts the old frequency and mode back. `:sat off` does that right away.
+
+| Command | What it does |
+|---------|--------------|
+| `:sat` | Show or hide the panel |
+| `:sat iss` | Receive packet (APRS) from the ISS on 437.825 MHz, decoded by Direwolf if configured |
+| `:sat iss voice` | The ISS voice repeater downlink. Also `sstv` (145.800) and `sstv-uhf` (437.550) |
+| `:sat so-50` | Another satellite: `so-50`, `ao-91`, `po-101`, `rs-44` (CW beacon) |
+| `:sat off` | Stop and restore the rig |
+
+- **Receive only.** rigtop never keys the radio for this, and does not retune while the rig is
+  transmitting or its PTT state is unknown. During a pass, the Direwolf that rigtop runs has PTT,
+  beacons and digipeating removed from its config. rigtop **cannot** silence anything else that can key
+  the radio, such as a Direwolf or Graywolf you started yourself: stop its beacons first.
+- Turning the VFO by more than 500 Hz ends the tracking and leaves the rig where you put it.
+- Quitting rigtop during a pass leaves the rig on the satellite frequency.
+- Orbits come from [CelesTrak](https://celestrak.org/), at most twice a day, and only once you use
+  `:sat` (or set `show`). They are saved, so passes also work offline; the panel warns when they are
+  more than a week old.
+- The ISS sometimes changes frequency or switches its radios off. Check
+  [ARISS](https://www.ariss.org/) and override a channel if needed:
+
+```toml
+[satellites]
+show = true             # show the panel at startup (default false)
+min_elevation = 10      # hide passes that stay lower than this (degrees)
+
+[[satellites.channel]]  # replaces the built-in channel with the same sat and name, or adds one
+sat = "ISS"
+norad = 25544           # NORAD catalog number
+name = "aprs"
+freq = 145.825          # downlink in MHz
+mode = "FM"
+packet = true           # run Direwolf (receive only) during the pass
+```
 
 ### Posting the radio's own fix to aprsd (optional)
 
