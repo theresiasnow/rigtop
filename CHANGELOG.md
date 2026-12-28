@@ -1,3 +1,9 @@
+## v0.24.0 (2026-12-28)
+
+### Feat
+
+- **rig**: check the radio's clock at startup and set it from the PC (#96)
+
 ## v0.23.0 (2026-12-28)
 
 ### Feat
