@@ -271,3 +271,47 @@ def test_another_satellite_is_refused_while_tracking(s):
     s.at(20)
     s.tracker.arm(CW)
     assert s.tracker.channel is APRS
+
+
+def test_keying_up_while_the_modem_is_switched_holds_the_first_tune(s):
+    def slow_switch(ch):
+        s.log.append(("quiet", ch.name))
+        s.rig.ptt = True  # the operator keys up during the seconds this takes
+
+    s.tracker._quiet = slow_switch
+    s.tracker.arm(APRS)
+    s.at(10)
+    s.at(11)
+    assert s.rig_state == OLD
+    assert s.log == [("quiet", "aprs")]
+    s.rig.ptt = False
+    s.at(12)
+    assert s.rig.mode == "FM"
+    assert s.rig.freq > 437_825_000
+    s.at(611)
+    assert s.rig_state == OLD
+
+
+def test_a_rig_that_was_never_moved_is_not_restored(s):
+    s.tracker._quiet = lambda ch: setattr(s.rig, "ptt", True)
+    s.tracker.arm(APRS)
+    s.at(10)
+    s.rig.freq = 145_500_000  # the operator's own choice while tuning was on hold
+    s.rig.ptt = False
+    s.at(611)
+    assert s.rig.freq == 145_500_000
+    assert s.log == [("unquiet", True)]
+    assert s.tracker.state is TrackState.IDLE
+
+
+def test_waits_until_the_old_frequency_is_known(s):
+    s.rig.freq = 0  # get_frequency could not be read
+    s.tracker.arm(APRS)
+    s.at(10)
+    assert s.log == []
+    assert "frequency" in s.tracker.note
+    s.rig.freq = OLD[0]
+    s.at(11)
+    assert s.tracker.state is TrackState.TRACKING
+    s.at(611)
+    assert s.rig_state == OLD

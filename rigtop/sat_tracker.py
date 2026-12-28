@@ -61,6 +61,7 @@ class SatTracker:
         self._saved_freq: int | None = None
         self._saved_mode: str | None = None
         self._tuned: int | None = None  # what the rig was last told
+        self._moved = False  # the rig has been sent to the satellite, so it must be restored
         self._restore_failures = 0
         self._ending = ""  # why tracking is being ended, "" while it goes on
 
@@ -72,6 +73,7 @@ class SatTracker:
         self.channel = None
         self.note = ""
         self._tuned = None
+        self._moved = False
         self._saved_freq = self._saved_mode = None
         self._restore_failures = 0
         self._ending = ""
@@ -191,6 +193,9 @@ class SatTracker:
         if not self._rig_is_receiving():
             return
         freq, mode = self._rig_freq(), self._rig.get_mode()
+        if freq is None:
+            self.note = "rig frequency unknown: waiting, it could not be restored"
+            return
         try:
             self._quiet(ch)
         except Exception as e:
@@ -201,16 +206,8 @@ class SatTracker:
             return
         self._saved_freq, self._saved_mode = freq, mode
         self.state = TrackState.TRACKING
-        hz = self._wanted(range_rate)
-        if not self._rig.set_freq(hz):
-            self._say(f"Rig did not accept {ch.freq:.3f} MHz: not tracking", "error")
-            self._release_modem(True)  # the rig never moved
-            self._to_idle()
-            return
-        if not self._rig.set_mode(ch.mode):
-            self._say(f"Rig did not accept mode {ch.mode}", "warning")
-        self._tuned = hz  # last: if the mode command is lost, the next tick redoes both
-        self._say(f"Tracking {ch.sat} {ch.name} on {ch.freq:.3f} MHz {ch.mode}")
+        # Not tuned directly: silencing the modem takes seconds, so PTT is read again first.
+        self._follow(range_rate)
 
     def _follow(self, range_rate: float) -> None:
         assert self.channel is not None
@@ -225,15 +222,31 @@ class SatTracker:
                 return
         hz = self._wanted(range_rate)
         limit = _RETUNE_HZ_FM if "FM" in self.channel.mode.upper() else _RETUNE_HZ_NARROW
-        new_channel = self._tuned is None
-        if not new_channel and abs(hz - self._tuned) < limit:
-            return
+        if self._tuned is None:
+            self._tune_channel(hz)
+        elif abs(hz - self._tuned) >= limit:
+            if self._rig.set_freq(hz):
+                self._tuned = hz
+            else:
+                self.note = f"rig refused {hz / 1e6:.4f} MHz"
+
+    def _tune_channel(self, hz: int) -> None:
+        """First tune to the channel: frequency and mode."""
+        assert self.channel is not None
+        ch = self.channel
+        first, self._moved = not self._moved, True  # before the I/O: a lost reply may have tuned
         if not self._rig.set_freq(hz):
-            self.note = f"rig refused {hz / 1e6:.4f} MHz"
+            if first:
+                self._say(f"Rig did not accept {ch.freq:.3f} MHz: not tracking", "error")
+                self._release_modem(True)  # the rig never moved
+                self._to_idle()
+            else:
+                self.note = f"rig refused {hz / 1e6:.4f} MHz"
             return
-        if new_channel:
-            self._rig.set_mode(self.channel.mode)
-        self._tuned = hz
+        if not self._rig.set_mode(ch.mode):
+            self._say(f"Rig did not accept mode {ch.mode}", "warning")
+        self._tuned = hz  # last: if the mode command is lost, the next tick redoes both
+        self._say(f"Tracking {ch.sat} {ch.name} on {ch.freq:.3f} MHz {ch.mode}")
 
     def _finish(self) -> bool | None:
         """Restore the rig, then let the modem loose.  Returns the PTT state it acted on.
@@ -243,17 +256,18 @@ class SatTracker:
         ptt = self._read_ptt()
         if ptt is not False:
             return ptt
+        assert self._saved_freq is not None  # _begin does not start without it
         why = self._ending
-        restored = self._saved_freq is None or self._rig.set_freq(self._saved_freq)
-        if restored and self._saved_mode:
-            self._rig.set_mode(self._saved_mode)
-        if not restored:
-            self._say(f"{why}. The rig did NOT accept its old frequency back", "error")
-        elif self._saved_freq is None:
-            self._say(f"{why}. The old frequency is unknown: retune yourself", "warning")
-            restored = False
-        else:
+        restored = True
+        if not self._moved:
+            self._say(why)
+        elif self._rig.set_freq(self._saved_freq):
+            if self._saved_mode:
+                self._rig.set_mode(self._saved_mode)
             self._say(f"{why}: back to {self._saved_freq / 1e6:.6f} MHz")
+        else:
+            restored = False
+            self._say(f"{why}. The rig did NOT accept its old frequency back", "error")
         self._release_modem(restored)
         self._to_idle()
         return ptt
