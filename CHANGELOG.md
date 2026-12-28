@@ -1,3 +1,9 @@
+## v0.20.1 (2026-12-28)
+
+### Fix
+
+- **shutdown**: release PTT and stop rigctld when the terminal is closed or rigtop is killed (#87)
+
 ## v0.20.0 (2026-12-21)
 
 ### Feat
