@@ -1,3 +1,9 @@
+## v0.20.2 (2026-12-28)
+
+### Fix
+
+- **tui**: quit promptly instead of waiting for the propagation thread (#89)
+
 ## v0.20.1 (2026-12-28)
 
 ### Fix
