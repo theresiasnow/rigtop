@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import psutil
@@ -46,6 +47,17 @@ GPS_TIME_STUCK = 10.0
 GPS_MISSES = 3
 GPS_RETRY = 60.0
 _gps_clock = time.monotonic
+
+
+_CLOCK_RE = re.compile(
+    r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):-?[\d.]+([+-])(\d\d):(\d\d)$", re.MULTILINE
+)
+#: Hamlib's "not implemented" and "not available": asking again will not help.
+_RPRT_UNSUPPORTED = frozenset({-4, -11})
+
+
+class ClockUnsupportedError(Exception):
+    """Hamlib cannot reach a clock in this radio."""
 
 
 def optional_read(fn: Callable[..., Any], *args: Any, default: Any = None) -> Any:
@@ -440,6 +452,38 @@ class RigctldSource(GpsSource):
     def set_func(self, func: str, on: bool) -> bool:
         """Set a rig function on or off (e.g. 'NB', 'NR'). Returns True on success."""
         return self._command_ok(f"+U {func} {1 if on else 0}")
+
+    def get_clock(self) -> datetime | None:
+        """The radio's date and time, to the minute; None if they are not a valid date.
+
+        Raises ``ClockUnsupportedError``, or ``OSError`` when the radio does not answer.
+        """
+        resp = self._send_command("+\\get_clock")
+        rprt = self._rprt(resp)
+        if rprt in _RPRT_UNSUPPORTED:
+            raise ClockUnsupportedError
+        if rprt != 0:
+            raise TimeoutError(f"the radio did not answer (RPRT {rprt})")
+        m = _CLOCK_RE.search(resp.replace("\r", ""))
+        if m is None:
+            return None
+        year, month, day, hour, minute = (int(g) for g in m.group(1, 2, 3, 4, 5))
+        offset = timedelta(hours=int(m[7]), minutes=int(m[8])) * (-1 if m[6] == "-" else 1)
+        try:
+            return datetime(year, month, day, hour, minute, tzinfo=timezone(offset))
+        except ValueError:
+            return None  # a radio that lost its clock can answer e.g. 0000-00-00
+
+    def set_clock(self, when: datetime) -> bool:
+        """Set date, time and UTC offset from the aware *when* (no seconds).
+
+        True means that Hamlib reported no error, which it also does when only the date was
+        taken: read the clock back.  Raises like ``get_clock``.
+        """
+        rprt = self._rprt(self._send_command(f"+\\set_clock {when:%Y-%m-%dT%H:%M%z}"))
+        if rprt in _RPRT_UNSUPPORTED:
+            raise ClockUnsupportedError
+        return rprt == 0
 
     def _connected_clients(self) -> list[str] | None:
         """Return process names of external clients connected to the rigctld port."""

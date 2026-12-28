@@ -16,6 +16,7 @@ rigtop/
   cli.py           # main() + phase helper functions, AppResources dataclass
   config.py        # Pydantic config models + TOML loader
   geo.py           # maidenhead, NMEA sentence builders, format_position
+  rig_clock.py     # compare/set the radio's clock from the PC (waits for a full minute)
   satellites.py    # passes, look angles, Doppler, orbit cache (CelesTrak); no rig, no UI
   sat_tracker.py   # follow one pass with the rig (receive only); owned by one thread
   sat_service.py   # satellite threads, pass list, receive-only Direwolf during a pass
