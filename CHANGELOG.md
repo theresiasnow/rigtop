@@ -1,3 +1,9 @@
+## v0.23.0 (2026-12-28)
+
+### Feat
+
+- **rigctld**: read the IC-705's own GPS with CI-V 23 00 (#95)
+
 ## v0.22.0 (2026-12-28)
 
 ### Feat
