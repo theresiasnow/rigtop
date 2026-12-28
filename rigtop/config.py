@@ -218,7 +218,7 @@ class AprsdConfig(BaseModel):
     token: str = ""  # aprsd bearer token
     token_file: str = ""  # or a file holding it, e.g. the one aprsd generated
     poll_interval: float = Field(default=3.0, ge=1)
-    # Opt in: post the radio's own fix (rigctld get_position, never a fallback) to aprsd.
+    # Opt in: post the radio's own fix (the IC-705's GPS, never a fallback) to aprsd.
     post_position: bool = False
     post_source: str = Field(default="ic705", pattern=POSITION_SOURCE_PATTERN)
     # Seconds between posts: never faster than 2, and well inside aprsd's 30 s default max_age.

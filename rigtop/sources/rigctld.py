@@ -7,12 +7,13 @@ import socket
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 import psutil
 from loguru import logger
 
-from rigtop.sources import GpsSource, Position, register_source
+from rigtop.sources import GpsSource, Position, icom_gps, register_source
 
 #: Meter levels available during TX
 #: Friendly display names for well-known CAT client executables.
@@ -38,6 +39,14 @@ MAX_REPLY_BYTES = 64 * 1024
 #: Only this many trailing bytes are inspected to decide whether a reply is complete.
 _REPLY_TAIL_BYTES = 256
 
+#: IC-705 GPS: a GPS time that stands still this long (seconds) is a lost lock, not a fix.
+GPS_TIME_STUCK = 10.0
+#: After this many polls without a GPS reply, leave the rig alone for GPS_RETRY seconds: each
+#: unanswered question holds up the poll loop (and the PTT watchdog) for up to a timeout.
+GPS_MISSES = 3
+GPS_RETRY = 60.0
+_gps_clock = time.monotonic
+
 
 def optional_read(fn: Callable[..., Any], *args: Any, default: Any = None) -> Any:
     """Call ``fn(*args)``; return *default* if the rig does not answer in time.
@@ -56,7 +65,14 @@ def optional_read(fn: Callable[..., Any], *args: Any, default: Any = None) -> An
 class RigctldSource(GpsSource):
     """Read GPS position from a rig via rigctld TCP protocol."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 4532, timeout: float = 5.0):
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 4532,
+        timeout: float = 5.0,
+        *,
+        ic705: bool = False,
+    ):
         self.host = host
         self.port = port
         self.timeout = timeout
@@ -70,6 +86,14 @@ class RigctldSource(GpsSource):
         # Hamlib's rigctld sends no reply at all to get_position on rigs without
         # position support; after the first timeout we stop asking.
         self._position_supported = True
+        self._ic705 = ic705  # read the position with the rig's own CI-V command instead
+        self._reset_gps()
+
+    def _reset_gps(self) -> None:
+        self._gps_misses = 0
+        self._gps_retry_at = 0.0
+        self._gps_utc: datetime | None = None
+        self._gps_utc_since = 0.0
 
     def _open(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -97,6 +121,7 @@ class RigctldSource(GpsSource):
             self._open()
             self._want_connected = True
             self._position_supported = True
+            self._reset_gps()
         logger.info("Connected to rigctld")
 
     def close(self) -> None:
@@ -113,6 +138,7 @@ class RigctldSource(GpsSource):
             self._drop()
             self._open()
             self._position_supported = True
+            self._reset_gps()
         logger.info("Reconnected")
 
     @staticmethod
@@ -207,7 +233,44 @@ class RigctldSource(GpsSource):
             logger.warning("rigctld command {!r} failed: {}", cmd, e)
             return False
 
+    def _ic705_position(self) -> Position | None:
+        """The IC-705's own fix. None without a lock or an answer; a lost link still raises."""
+        now = _gps_clock()
+        if now < self._gps_retry_at:
+            return None
+        data = None
+        try:
+            for _ in range(2):  # another frame (the dial was turned) can come first: ask once more
+                resp = self._send_command(icom_gps.READ_POSITION)
+                data = icom_gps.reply_data(resp)
+                if data is not None or self._rprt(resp) != 0:
+                    break
+        except TimeoutError:
+            self._gps_misses = GPS_MISSES
+        if data is None:
+            self._gps_misses += 1
+            if self._gps_misses >= GPS_MISSES:
+                self._gps_misses = 0
+                self._gps_retry_at = now + GPS_RETRY
+                logger.warning(
+                    "No GPS reply from the IC-705, asking again in {:.0f} s. Check that CI-V USB "
+                    "Echo Back is OFF and the CI-V address is A4h",
+                    GPS_RETRY,
+                )
+            return None
+        self._gps_misses = 0
+        fix = icom_gps.decode(data)
+        if fix is None:
+            return None
+        if fix.utc != self._gps_utc:
+            self._gps_utc, self._gps_utc_since = fix.utc, now
+        elif now - self._gps_utc_since > GPS_TIME_STUCK:
+            return None
+        return Position(fix.lat, fix.lon, alt=fix.alt)
+
     def get_position(self) -> Position | None:
+        if self._ic705:
+            return self._ic705_position()
         if not self._position_supported:
             return None
         try:
