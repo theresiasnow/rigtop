@@ -1,3 +1,9 @@
+## v0.20.3 (2026-12-28)
+
+### Fix
+
+- **rig**: keep the mode when the rig rejects the APRS or packet frequency (#91)
+
 ## v0.20.2 (2026-12-28)
 
 ### Fix
