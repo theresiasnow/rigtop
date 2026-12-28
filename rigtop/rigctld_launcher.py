@@ -11,6 +11,8 @@ from collections.abc import Callable
 
 from loguru import logger
 
+from rigtop.process_guard import kill_with_parent
+
 
 def _default_serial_port() -> str:
     if sys.platform == "win32":
@@ -126,6 +128,7 @@ class RigctldLauncher:
             stderr=subprocess.PIPE if self.stderr_callback else subprocess.DEVNULL,
             **kwargs,
         )
+        kill_with_parent(self._proc)
         # Spawn a reader thread for stderr if a callback was provided.
         if self.stderr_callback and self._proc.stderr:
             self._stderr_thread = threading.Thread(
@@ -150,7 +153,8 @@ class RigctldLauncher:
         self._proc.terminate()
         try:
             # Long enough for rigctld to run rig_close(), which is where Hamlib releases PTT
-            # for the serial RTS/DTR, CM108 and GPIO PTT types.
+            # for the serial RTS/DTR, CM108 and GPIO PTT types. (Not on Windows, where
+            # terminate() ends it at once: cli._shutdown releases PTT before calling this.)
             self._proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             logger.warning("rigctld did not exit in 5 s, killing: PTT release was not confirmed")

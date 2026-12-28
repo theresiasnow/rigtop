@@ -10,6 +10,7 @@ Sinks: console, tui, wsjtx
 from __future__ import annotations
 
 import argparse
+import contextlib
 import re
 import sys
 import threading
@@ -26,6 +27,7 @@ from rigtop import zones
 from rigtop.app import run
 from rigtop.config import AprsdConfig, Config, SinkConfig, load_config, read_token_file
 from rigtop.direwolf_launcher import DirewolfLauncher
+from rigtop.process_guard import on_console_close
 from rigtop.rigctld_launcher import RigctldLauncher
 from rigtop.sinks import PositionSink, create_sink
 from rigtop.sinks.position_picker import console_update
@@ -584,35 +586,77 @@ def _run_console(cfg: Config, res: AppResources) -> None:
     )
 
 
+def _say(message: object) -> None:
+    """Print shutdown progress; the console may already be gone, which must stop nothing."""
+    with contextlib.suppress(Exception):
+        _console.print(message)
+
+
+def _step(label: str, action: Callable[[], object]) -> None:
+    """Run one shutdown step. A failure is logged and never skips the steps after it."""
+    if label:
+        _say(f"  [dim]{label}[/dim]")
+    try:
+        action()
+    except Exception:
+        logger.exception("Shutdown step failed: {}", label or action)
+
+
+def _release_ptt(rig: RigctldSource) -> None:
+    if not rig.set_ptt(False):
+        logger.warning("PTT release was not confirmed at shutdown: check the radio")
+
+
 def _shutdown(res: AppResources) -> None:
-    _console.print(Rule("[dim]Shutting down[/dim]", style="dim"))
-    if res.rig is not None:
-        _console.print(f"  [dim]Closing rig connection ({res.rig})[/dim]")
-        res.rig.close()
-    if res.aprsd_inbox:
-        _console.print("  [dim]Stopping aprsd client[/dim]")
-        res.aprsd_inbox.stop(wait=1.0)
-    if res.aprsd_position:
-        res.aprsd_position.stop(wait=1.0)
-    if res.rig_fix_poster:
-        res.rig_fix_poster.stop(wait=1.0)
+    _say(Rule("[dim]Shutting down[/dim]", style="dim"))
+    # Direwolf first: it can key the radio through rigctld, so PTT is released after it.
     if res.dw_client:
-        _console.print(f"  [dim]Stopping Direwolf KISS client ({res.dw_client})[/dim]")
-        res.dw_client.close()
+        _step(f"Stopping Direwolf KISS client ({res.dw_client})", res.dw_client.close)
     if res.dw_launcher:
-        _console.print("  [dim]Stopping Direwolf[/dim]")
-        res.dw_launcher.stop()
+        _step("Stopping Direwolf", res.dw_launcher.stop)
+    rig = res.rig
+    if rig is not None:
+        # Our rigctld is about to stop, and the TX watchdog with it: nothing could end a
+        # transmission after this. A rigctld we did not start keeps serving its other clients,
+        # so their transmission is not ours to cut.
+        if res.launcher:
+            _step("Releasing PTT", lambda: _release_ptt(rig))
+        _step(f"Closing rig connection ({rig})", rig.close)
     if res.launcher:
-        _console.print("  [dim]Stopping rigctld[/dim]")
-        res.launcher.stop()
+        _step("Stopping rigctld", res.launcher.stop)
+    if res.aprsd_inbox:
+        inbox = res.aprsd_inbox
+        _step("Stopping aprsd client", lambda: inbox.stop(wait=1.0))
+    if res.aprsd_position:
+        position = res.aprsd_position
+        _step("", lambda: position.stop(wait=1.0))
+    if res.rig_fix_poster:
+        poster = res.rig_fix_poster
+        _step("", lambda: poster.stop(wait=1.0))
     if res.gps_fallback:
-        _console.print("  [dim]Closing GPS fallback[/dim]")
-        res.gps_fallback.close()
+        _step("Closing GPS fallback", res.gps_fallback.close)
     for sink in res.sinks:
-        if not getattr(sink, "tui", False):
-            _console.print(f"  [dim]Closing sink {sink}[/dim]")
-        sink.close()
-    _console.print("[green]✓ Done.[/green]")
+        _step("" if getattr(sink, "tui", False) else f"Closing sink {sink}", sink.close)
+    _say("[green]✓ Done.[/green]")
+
+
+class ShutdownOnce:
+    """Runs ``_shutdown`` once, from ``main`` or from the console-close thread.
+
+    The second caller waits for the first: returning early would let the process end while
+    the cleanup is still running.
+    """
+
+    def __init__(self, res: AppResources) -> None:
+        self._res = res
+        self._lock = threading.Lock()
+        self._done = False
+
+    def __call__(self) -> None:
+        with self._lock:
+            if not self._done:
+                self._done = True
+                _shutdown(self._res)
 
 
 # ---------------------------------------------------------------------------
@@ -722,6 +766,8 @@ def main() -> None:
         aprsd_position=aprsd_position,
         rig_fix_poster=rig_fix_poster,
     )
+    shutdown = ShutdownOnce(res)
+    on_console_close(shutdown)  # closing the window skips the finally: below
 
     _console.print(Rule("[bold green]Ready ✓[/bold green]", style="green dim"))
     tui_sink = next((s for s in sinks if getattr(s, "tui", False)), None)
@@ -761,7 +807,7 @@ def main() -> None:
         logger.exception("Fatal error — rigtop exiting")
         sys.exit(1)
     finally:
-        _shutdown(res)
+        shutdown()
 
 
 if __name__ == "__main__":

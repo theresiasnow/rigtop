@@ -31,6 +31,7 @@ rigtop/
     console.py     # plain stdout sink
   direwolf_launcher.py  # start/stop Direwolf (ConPTY on Windows, pipe on Linux/Mac)
   rigctld_launcher.py   # start/stop rigctld subprocess
+  process_guard.py      # Windows: cleanup on console close; children die with rigtop
   discovery.py          # LAN scan for radio services
 tests/
   test_geo.py      # geo functions
