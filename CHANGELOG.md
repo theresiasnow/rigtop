@@ -1,3 +1,9 @@
+## v0.21.0 (2026-12-28)
+
+### Feat
+
+- **config**: add [aprs] qsy_on_start to leave the rig alone at startup (#93)
+
 ## v0.20.3 (2026-12-28)
 
 ### Fix
