@@ -155,6 +155,12 @@ class TestLoadConfig:
         assert cfg.aprs.enabled is True
         assert cfg.aprs.freq == pytest.approx(144.800)
         assert cfg.aprs.qsy_mode == "FM"
+        assert cfg.aprs.qsy_on_start is True  # as before the setting existed
+
+    def test_aprs_qsy_on_start_can_be_turned_off(self, tmp_path):
+        f = tmp_path / "rigtop.toml"
+        f.write_text("[aprs]\nenabled = true\nqsy_on_start = false\n", encoding="utf-8")
+        assert load_config(f).aprs.qsy_on_start is False
 
     def test_gps_fallback_section(self, tmp_path):
         f = tmp_path / "rigtop.toml"

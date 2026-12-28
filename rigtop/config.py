@@ -175,11 +175,12 @@ class BbsConfig(BaseModel):
 
 
 class AprsConfig(BaseModel):
-    """APRS settings — QSY frequency/mode for :aprs on."""
+    """APRS settings — QSY frequency/mode for :aprs on and, if enabled, for startup."""
 
     enabled: bool = False
     freq: float = 0  # QSY rig to this freq (MHz)
     qsy_mode: str = ""  # rig mode (e.g. FM, USB)
+    qsy_on_start: bool = True  # with enabled: also QSY when rigtop starts, not only on :aprs on
 
 
 # An aprsd position source name (`[[position.source]] name`), as aprsd itself validates it.
