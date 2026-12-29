@@ -1,3 +1,9 @@
+## v0.26.0 (2026-12-29)
+
+### Feat
+
+- **modem**: Graywolf as an alternative to Direwolf (#99)
+
 ## v0.25.0 (2026-12-29)
 
 ### Feat
