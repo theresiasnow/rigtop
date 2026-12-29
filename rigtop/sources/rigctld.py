@@ -47,6 +47,8 @@ GPS_TIME_STUCK = 10.0
 #: unanswered question holds up the poll loop (and the PTT watchdog) for up to a timeout.
 GPS_MISSES = 3
 GPS_RETRY = 60.0
+#: Seconds for the rest of a radio's answer to arrive before the buffer is emptied.
+CIV_SETTLE = 0.05
 _gps_clock = time.monotonic
 
 
@@ -103,6 +105,9 @@ class RigctldSource(GpsSource):
         self._ic705 = ic705  # read the position with the rig's own CI-V command instead
         #: Set for an Icom radio whose FIL1-3 can be read and chosen (see icom_civ).
         self.civ_address = civ_address
+        self._civ_echo = False  # the radio repeats our CI-V frames (CI-V USB Echo Back)
+        #: Starts our own rigctld again if it has stopped; True if it did.
+        self.revive: Callable[[], bool] | None = None
         self._reset_gps()
 
     def _reset_gps(self) -> None:
@@ -145,8 +150,17 @@ class RigctldSource(GpsSource):
             self._want_connected = False
             self._drop()
 
-    def reconnect(self) -> None:
-        """Close and re-establish the TCP connection to rigctld."""
+    def reconnect(self) -> bool:
+        """Close and re-establish the TCP connection to rigctld.
+
+        True if rigctld itself had stopped and was started again.
+        """
+        revived = False
+        if self._want_connected and self.revive is not None:
+            try:
+                revived = self.revive()  # outside the lock: it takes about a second
+            except RuntimeError as e:
+                raise ConnectionError(str(e)) from e
         with self._lock:
             if not self._want_connected:
                 raise ConnectionError("rigctld connection was closed")
@@ -156,6 +170,7 @@ class RigctldSource(GpsSource):
             self._position_supported = True
             self._reset_gps()
         logger.info("Reconnected")
+        return revived
 
     @staticmethod
     def _reply_complete(buf: bytes, extended: bool) -> bool:
@@ -256,11 +271,10 @@ class RigctldSource(GpsSource):
             return None
         data = None
         try:
-            for _ in range(2):  # another frame (the dial was turned) can come first: ask once more
-                resp = self._send_command(icom_gps.READ_POSITION)
-                data = icom_gps.reply_data(resp)
-                if data is not None or self._rprt(resp) != 0:
-                    break
+            size = len(icom_gps.READ_POSITION) + icom_gps.LENGTH
+            data = icom_gps.reply_data(
+                self._ask_radio(icom_gps.ADDRESS, icom_gps.READ_POSITION, size)
+            )
         except TimeoutError:
             self._gps_misses = GPS_MISSES
         if data is None:
@@ -269,8 +283,8 @@ class RigctldSource(GpsSource):
                 self._gps_misses = 0
                 self._gps_retry_at = now + GPS_RETRY
                 logger.warning(
-                    "No GPS reply from the IC-705, asking again in {:.0f} s. Check that CI-V USB "
-                    "Echo Back is OFF and the CI-V address is A4h",
+                    "No GPS reply from the IC-705, asking again in {:.0f} s. Check that "
+                    "the CI-V address is A4h",
                     GPS_RETRY,
                 )
             return None
@@ -457,36 +471,58 @@ class RigctldSource(GpsSource):
         """Set a rig function on or off (e.g. 'NB', 'NR'). Returns True on success."""
         return self._command_ok(f"+U {func} {1 if on else 0}")
 
-    def _civ(self, command: bytes, data: bytes = b"") -> bytes | None:
-        """Send one CI-V command; the answer without the repeated command, or None."""
+    def _ask_radio(self, address: int, body: bytes, size: int) -> bytes | None:
+        """Send one CI-V frame to an Icom radio; the *size* bytes it answers, or None.
+
+        A shorter "accepted" or "refused" is returned too.
+        """
+        tries = 2  # another frame (the dial was turned) can come first: ask once more
+        with self._lock:
+            while tries:
+                tries -= 1
+                resp = self._send_command(
+                    icom_civ.question(address, body, size if self._civ_echo else None)
+                )
+                if self._rprt(resp) != 0:
+                    self._civ_echo = False  # it may have been switched off: find out again
+                    return None
+                found = icom_civ.answer(resp, address, body)
+                if found in (icom_civ.ACCEPTED, icom_civ.REFUSED):
+                    return found
+                if found is not None and len(found) == size and found.startswith(body[:2]):
+                    return found
+                if not self._civ_echo and icom_civ.is_echo(resp, address, body):
+                    self._civ_echo = True
+                    tries += 1
+                # The answer is still on its way, and send_raw would take it for the next one.
+                # Hamlib empties the buffer before a command of its own.
+                time.sleep(CIV_SETTLE)
+                self._send_command("+l STRENGTH")
+        return None
+
+    def _civ(self, command: bytes, *, size: int = 0, data: bytes = b"") -> bytes | None:
+        """Ask for the *size* bytes of a setting, or set it to *data* and return the verdict."""
         if self.civ_address is None:
             return None
-        ask = icom_civ.question(self.civ_address, command + data)
-        for _ in range(2):  # another frame (the dial was turned) can come first: ask once more
-            resp = self._send_command(ask)
-            if self._rprt(resp) != 0:
-                return None
-            body = icom_civ.answer(resp, self.civ_address)
-            if body in (icom_civ.ACCEPTED, icom_civ.REFUSED):
-                return body
-            if body is not None and not data and body.startswith(command):
-                return body[len(command) :]
-        return None
+        if data:
+            return self._ask_radio(self.civ_address, command + data, len(icom_civ.ACCEPTED))
+        found = self._ask_radio(self.civ_address, command, len(command) + size)
+        return found[len(command) :] if found and found.startswith(command) else None
 
     def get_filter(self) -> IcomFilter | None:
         """Mode and FIL1-3 of an Icom radio; None if it gives no usable answer."""
-        return icom_civ.parse_filter(self._civ(icom_civ.SELECTED_MODE))
+        return icom_civ.parse_filter(self._civ(icom_civ.SELECTED_MODE, size=3))
 
     def set_filter(self, now: IcomFilter, number: int) -> bool:
         """Choose FIL *number*, keeping the mode in *now*.  True if the radio accepted it."""
         data = bytes((now.mode, now.data, number))
-        return self._civ(icom_civ.SELECTED_MODE, data) == icom_civ.ACCEPTED
+        return self._civ(icom_civ.SELECTED_MODE, data=data) == icom_civ.ACCEPTED
 
     def get_filter_width(self, now: IcomFilter) -> int | None:
         """Width in Hz of the filter in *now*, asked from the radio, not Hamlib's cache."""
         if now.width_limits is None:
             return now.fixed_width
-        data = self._civ(icom_civ.WIDTH)
+        data = self._civ(icom_civ.WIDTH, size=1)
         if data is None or len(data) != 1 or not data.hex().isdecimal():
             return None
         return now.step_width(int(data.hex()))
@@ -494,7 +530,7 @@ class RigctldSource(GpsSource):
     def set_filter_width(self, now: IcomFilter, hz: int) -> bool:
         """Set the width of the filter in *now*.  True if the radio accepted it."""
         step = bytes.fromhex(f"{now.width_step(hz):02d}")
-        return self._civ(icom_civ.WIDTH, step) == icom_civ.ACCEPTED
+        return self._civ(icom_civ.WIDTH, data=step) == icom_civ.ACCEPTED
 
     def get_clock(self) -> datetime | None:
         """The radio's date and time, to the minute; None if they are not a valid date.

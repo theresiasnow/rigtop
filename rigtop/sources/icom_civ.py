@@ -66,25 +66,39 @@ def parse_filter(data: bytes | None) -> IcomFilter | None:
     return IcomFilter(*data)
 
 
-def question(address: int, body: bytes) -> str:
-    frame = bytes((0xFE, 0xFE, address, _CONTROLLER)) + body + b"\xfd"
-    return "+\\send_raw 0xFD " + ":".join(f"0x{b:02X}" for b in frame)
+def _frame(address: int, body: bytes) -> bytes:
+    return bytes((0xFE, 0xFE, address, _CONTROLLER)) + body + b"\xfd"
+
+
+def question(address: int, body: bytes, echoed_size: int | None = None) -> str:
+    """The rigctld command that sends *body* and returns what the radio sends back.
+
+    Normally rigctld returns the first frame it sees. With CI-V USB Echo Back on that is our own
+    question, and the answer is left over for the next command to trip on. So for such a radio
+    give the size of the expected answer's body: rigctld then reads the echo and the answer.
+    """
+    frame = _frame(address, body)
+    until = "0xFD" if echoed_size is None else len(frame) + len(_frame(0, b"")) + echoed_size
+    return f"+\\send_raw {until} " + ":".join(f"0x{b:02X}" for b in frame)
 
 
 def raw_answer(resp: str) -> bytes | None:
-    """The frame in rigctld's answer to ``send_raw``, whoever sent it."""
+    """The bytes in rigctld's answer to ``send_raw``, whoever sent them."""
     match = _ANSWER.search(resp)
     return bytes(int(token, 16) for token in match[1].split()) if match else None
 
 
-def answer(resp: str, address: int) -> bytes | None:
-    """The body of the radio's frame to us, or None.
+def is_echo(resp: str, address: int, body: bytes) -> bool:
+    return raw_answer(resp) == _frame(address, body)
 
-    rigctld returns the first frame it sees, which can also be our own question (CI-V USB Echo
-    Back is on) or one the radio sends to everybody (the dial was turned).
+
+def answer(resp: str, address: int, asked: bytes) -> bytes | None:
+    """The body of the radio's frame to us, after the echo of *asked* if there is one, or None.
+
+    What rigctld returns can also be a frame the radio sends to everybody (the dial was turned).
     """
-    frame = raw_answer(resp)
+    data = (raw_answer(resp) or b"").removeprefix(_frame(address, asked))
     header = bytes((0xFE, 0xFE, _CONTROLLER, address))
-    if frame is None or not frame.startswith(header) or frame[-1] != 0xFD:
+    if not data.startswith(header) or data.find(b"\xfd") != len(data) - 1:
         return None
-    return frame[len(header) : -1]
+    return data[len(header) : -1]
