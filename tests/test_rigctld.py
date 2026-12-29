@@ -451,6 +451,7 @@ class TestLifecycle:
     def test_reconnect_starts_our_rigctld_again_first(self, make_rig):
         srv, rig = make_rig()
         assert rig.reconnect() is False
+        assert rig.get_ptt() is False  # round trip: the server has counted this session
         rig.revive = lambda: srv.connections == 2  # asked before the new session is opened
         assert rig.reconnect() is True
         assert rig.get_ptt() is False
