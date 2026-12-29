@@ -1,3 +1,9 @@
+## v0.26.1 (2026-12-29)
+
+### Fix
+
+- **rig**: read Icom answers with CI-V echo on, restart a crashed rigctld (#100)
+
 ## v0.26.0 (2026-12-29)
 
 ### Feat
