@@ -28,6 +28,8 @@ class Radio(dict):
         self.steps = {1: 0x34, 2: 0x28, 3: 0x22}  # 3000, 2400 and 1800 Hz
         self.ptt = "0"
         self.first: list[bytes] = []  # frames that arrive before the answer
+        self.echo = False  # CI-V USB Echo Back
+        self.buffer = b""  # what rigctld has not read yet; send_raw does not empty it
         self.refuse = False
         self.sets: list[str] = []
 
@@ -48,15 +50,23 @@ class Radio(dict):
     def get(self, cmd, default=None):
         if cmd == "+\\get_ptt" or cmd == "+t":
             return f"get_ptt:\nPTT: {self.ptt}\nRPRT 0\n"
-        if not cmd.startswith("+\\send_raw 0xFD "):
+        if cmd == "+l STRENGTH":
+            self.buffer = b""
+            return "get_level: STRENGTH\n-20\nRPRT 0\n"
+        if not cmd.startswith("+\\send_raw "):
             return default
+        until = cmd.split()[1]
         sent = bytes(int(t, 16) for t in cmd.split()[2].split(":"))
         assert sent[:4] == bytes((0xFE, 0xFE, self.address, 0xE0)) and sent[-1] == 0xFD
         reply = b"\xfe\xfe\xe0" + bytes((self.address,)) + self._answer(sent[4:-1]) + b"\xfd"
-        if self.first:
-            reply = self.first.pop(0)
-        listed = " ".join(f"0x{b:02x}" for b in reply)
-        return f"send_raw: 0xFD ...\nSend raw answer: {listed} \nRPRT 0\n"
+        first = self.first.pop(0) if self.first else b""
+        self.buffer += (sent if self.echo else b"") + first + reply
+        size = self.buffer.index(0xFD) + 1 if until == "0xFD" else int(until)
+        got, self.buffer = self.buffer[:size], self.buffer[size:]
+        if len(got) < size:
+            return "send_raw: ...\nRPRT -5\n"
+        listed = " ".join(f"0x{b:02x}" for b in got)
+        return f"send_raw: ...\nSend raw answer: {listed} \nRPRT 0\n"
 
 
 @pytest.fixture
@@ -133,10 +143,41 @@ class TestRadio:
         radio.first = [bytes.fromhex("fefe0094000000500045fd")]
         assert connect(radio).get_filter() == IcomFilter(USB, 0, 2)
 
-    def test_our_own_echo_is_no_answer(self, connect):
+    def test_echo_back_makes_no_difference(self, connect):
         radio = Radio()
-        radio.first = [bytes.fromhex("fefe94e02600fd")] * 2
-        assert connect(radio).get_filter() is None
+        radio.echo = True
+        rig = connect(radio)
+        for number in (1, 3):
+            now = rig.get_filter()
+            assert rig.set_filter(now, number)
+            assert rig.set_filter_width(now, 500)
+            assert rig.get_filter_width(now) == 500
+            assert rig.get_filter().number == number
+            assert radio.buffer == b"", "the next command would read this"
+        assert radio.steps == {1: 0x09, 2: 0x28, 3: 0x09}
+
+    def test_a_refusal_with_echo(self, connect):
+        radio = Radio()
+        radio.echo = radio.refuse = True
+        rig = connect(radio)
+        assert not rig.set_filter(rig.get_filter(), 1)
+        assert radio.number == 2
+
+    def test_the_dial_turned_with_echo(self, connect):
+        radio = Radio()
+        radio.echo = True
+        rig = connect(radio)
+        rig.get_filter()
+        radio.first = [bytes.fromhex("fefe0094000000500045fd")]
+        assert rig.get_filter() == IcomFilter(USB, 0, 2)
+        assert radio.buffer == b""
+
+    def test_echo_switched_while_running(self, connect):
+        radio = Radio()
+        rig = connect(radio)
+        for radio.echo in (True, False, True):
+            found = [rig.get_filter(), rig.get_filter()]
+            assert found[1] == IcomFilter(USB, 0, 2)
 
     def test_refused_is_not_accepted(self, connect):
         radio = Radio()

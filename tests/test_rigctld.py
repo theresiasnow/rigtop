@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 import threading
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -446,6 +447,25 @@ class TestLifecycle:
         rig.reconnect()
         assert rig.get_ptt() is False
         assert srv.connections == 3
+
+    def test_reconnect_starts_our_rigctld_again_first(self, make_rig):
+        srv, rig = make_rig()
+        assert rig.reconnect() is False
+        assert rig.get_ptt() is False  # round trip: the server has counted this session
+        rig.revive = lambda: srv.connections == 2  # asked before the new session is opened
+        assert rig.reconnect() is True
+        assert rig.get_ptt() is False
+
+    def test_a_rigctld_that_cannot_start_is_a_connection_error(self, make_rig):
+        _, rig = make_rig()
+        rig.revive = MagicMock(side_effect=RuntimeError("exited immediately"))
+        with pytest.raises(ConnectionError, match="exited immediately"):
+            rig.reconnect()
+        rig.revive.reset_mock()
+        rig.close()
+        with pytest.raises(ConnectionError):
+            rig.reconnect()
+        rig.revive.assert_not_called()  # rigtop is closing
 
     def test_reconnect_while_connected_opens_a_new_session(self, make_rig):
         srv, rig = make_rig()

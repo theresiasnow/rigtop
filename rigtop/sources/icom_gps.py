@@ -13,12 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from rigtop.sources.icom_civ import raw_answer
-
-# FD ends the reply. A4 is the IC-705's default CI-V address, E0 the controller's.
-READ_POSITION = "+\\send_raw 0xFD 0xFE:0xFE:0xA4:0xE0:0x23:0x00:0xFD"
-_HEADER = bytes.fromhex("fefee0a42300")
-_LENGTH = 27
+ADDRESS = 0xA4  # the IC-705's default CI-V address
+READ_POSITION = bytes((0x23, 0x00))
+LENGTH = 27
 
 
 @dataclass(frozen=True)
@@ -29,18 +26,11 @@ class IcomFix:
     utc: datetime  # the GPS time: it stands still when the radio only repeats an old position
 
 
-def reply_data(resp: str) -> bytes | None:
-    """The 27 data bytes in rigctld's answer; None if it holds anything but a position reply.
-
-    rigctld returns the first frame it sees, which can also be our own question (CI-V USB Echo
-    Back is on) or a frame the radio sent by itself (the dial was turned).
-    """
-    frame = raw_answer(resp)
-    if frame is None:
+def reply_data(body: bytes | None) -> bytes | None:
+    """The 27 data bytes in the radio's answer; None if it is anything but a position."""
+    if body is None or len(body) != len(READ_POSITION) + LENGTH:
         return None
-    if len(frame) != len(_HEADER) + _LENGTH + 1 or not frame.startswith(_HEADER):
-        return None
-    return frame[len(_HEADER) : -1] if frame[-1] == 0xFD else None
+    return body.removeprefix(READ_POSITION) if body.startswith(READ_POSITION) else None
 
 
 def _angle(digits: str, degree_digits: int, limit: int) -> float | None:

@@ -778,7 +778,7 @@ class WaterfallPanel(Static):
 
 
 # Commands that would move the rig or start a transmitting modem during a satellite pass.
-_CIV_HINT = "Check that CI-V USB Echo Back is OFF and the CI-V address is the default"
+_CIV_HINT = "Check that the CI-V address is the default"
 _BLOCKED_BY_SATELLITE = frozenset({"aprs", "packet", "dw", "modem", "freq"})
 
 
@@ -1752,8 +1752,8 @@ class RigtopApp(App[None]):
                     break
                 _time.sleep(5)
                 try:
-                    if self._rig is not None:
-                        self._rig.reconnect()
+                    if self._rig is not None and self._rig.reconnect() is True:
+                        self.call_from_thread(self._show_revived)
                 except Exception:
                     pass
             _time.sleep(self._interval)
@@ -2076,6 +2076,15 @@ class RigtopApp(App[None]):
     def _refresh_conn_bar(self) -> None:
         self.query_one(ConnectionBar).render_data(
             self._sinks, self._dw_launcher, self._dw_client, self._rig
+        )
+
+    def _show_revived(self) -> None:
+        self.notify(
+            "It had stopped and was started again. WSJT-X and other programs that use the radio"
+            " through it may have to reconnect.",
+            title="rigctld",
+            severity="warning",
+            timeout=20,
         )
 
     def _show_conn_error(self, msg: str) -> None:

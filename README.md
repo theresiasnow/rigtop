@@ -416,8 +416,9 @@ On an IC-7300 or IC-705 the button under `Data` shows the filter in use and its 
   it had been set on the front panel. SSB and CW take 50 to 3600 Hz, RTTY 50 to 2700, AM 200 to 10000.
 - FM widths are fixed (15, 10 and 7 kHz): use `:fil`.
 - Nothing is changed during TX. rigtop reads the result back from the radio and shows that.
-- rigtop asks the radio with CI-V through rigctld. If it says that the radio did not answer, set CI-V
-  USB Echo Back to OFF and the CI-V address to its default (94h for the IC-7300, A4h for the IC-705).
+- rigtop asks the radio with CI-V through rigctld. If it says that the radio did not answer, set
+  the CI-V address to its default (94h for the IC-7300, A4h for the IC-705). CI-V USB Echo Back can be
+  on or off, but restart rigtop after changing it: Hamlib only checks it when it opens the radio.
 - Other radios have `:width` only, through Hamlib.
 
 ### Radio clock
@@ -507,9 +508,8 @@ legacy form, which is **off unless enabled**: `[position.ic705]` with `enabled =
 `{lat, lon, time, source, kind: "local", alt?}`.
 
 - **Only the rig's own fix is posted**: the IC-705's GPS, read with its CI-V command `23 00` on
-  the rigctld session RigTop already has (Hamlib itself has no command for it). Keep the radio's
-  `CI-V USB Echo Back` OFF and its CI-V address at the default A4h, and connect it by USB: IC-705
-  firmware is reported not to answer `23 00` over Wi-Fi. Never RigTop's static position, the
+  the rigctld session RigTop already has (Hamlib itself has no command for it). Keep its CI-V
+  address at the default A4h, and connect it by USB: IC-705 firmware is reported not to answer `23 00` over Wi-Fi. Never RigTop's static position, the
   GPS2IP fallback, or anything from APRS traffic. If the radio has no position, nothing is posted,
   so aprsd's `max_age` (default 30 s) lets the source go stale honestly. Non-finite numbers,
   out-of-range latitude/longitude and 0,0 are never posted; an altitude outside -1000..100000 m is
@@ -587,6 +587,9 @@ legacy form, which is **off unless enabled**: `[position.ic705]` with `enabled =
 
 rigtop auto-starts `rigctld` when `[rigctld]` is in the config. Rigctld stderr
 is logged to `rigtop.log`.
+
+If the `rigctld` that rigtop started stops by itself, rigtop starts it again and tells you. Other
+programs that use the radio through it may have to reconnect.
 
 To run rigctld manually instead, use `--no-rigctld`:
 

@@ -426,6 +426,8 @@ def _connect_rig(cfg: Config, launcher: RigctldLauncher | None) -> RigctldSource
             f" at {cfg.rig.host}:{cfg.rig.port}\n         {_esc(str(e))}"
         )
         sys.exit(1)
+    if launcher:
+        rig.revive = launcher.revive
     return rig
 
 

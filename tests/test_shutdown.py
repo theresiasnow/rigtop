@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import subprocess
+import sys
 import threading
 import time
+from functools import partial
+from unittest.mock import MagicMock
 
 import pytest
 
 import rigtop.sinks.aprsis as aprsis_module
+from rigtop import cli
+from rigtop.config import Config
 from rigtop.rigctld_launcher import RigctldLauncher
+from rigtop.sinks import tui
 from rigtop.sinks.aprsis import AprsIsSink
+from rigtop.sinks.tui import RigtopApp
 
 
 class FakeConn:
@@ -232,3 +240,69 @@ class TestRigctldStop:
 
     def test_stop_without_a_process_is_a_noop(self):
         RigctldLauncher().stop()
+
+
+class TestRigctldRevive:
+    """rigctld crashed: rigtop starts it again, but never one that was stopped on purpose."""
+
+    @pytest.fixture
+    def launcher(self, monkeypatch):
+        launcher = RigctldLauncher()
+        command = [sys.executable, "-I", "-c", "import time; time.sleep(60)"]
+        monkeypatch.setattr(launcher, "_build_command", lambda: command)
+        monkeypatch.setattr(launcher, "start", partial(launcher.start, settle=0.1))
+        yield launcher
+        launcher.stop()
+
+    def test_only_when_it_has_ended(self, launcher):
+        assert not launcher.revive()  # never started
+        launcher.start()
+        first = launcher._proc
+        assert not launcher.revive()
+        assert launcher._proc is first
+        first.kill()
+        first.wait()
+        assert launcher.revive()
+        assert launcher.running
+        launcher.stop()
+        assert not launcher.revive()
+        assert not launcher.running
+
+    def test_keeps_trying_while_it_cannot_start(self, launcher, monkeypatch):
+        launcher.start()
+        good = launcher._build_command
+        launcher._proc.kill()
+        launcher._proc.wait()
+        monkeypatch.setattr(launcher, "_build_command", lambda: [sys.executable, "-c", "1/0"])
+        monkeypatch.setattr(launcher, "start", partial(RigctldLauncher.start, launcher, 1.5))
+        with pytest.raises(RuntimeError, match="exited immediately"):
+            launcher.revive()
+        monkeypatch.setattr(launcher, "_build_command", good)
+        monkeypatch.setattr(launcher, "start", partial(RigctldLauncher.start, launcher, 0.1))
+        assert launcher.revive()
+
+    def test_the_rig_connection_starts_it_and_the_tui_tells(self, launcher, monkeypatch):
+        monkeypatch.setattr(cli.RigctldSource, "connect", lambda self: None)
+        rig = cli._connect_rig(Config(), launcher)
+        assert rig.revive == launcher.revive
+
+        for worker in ("_start_conn_refresh", "_start_prop_fetch"):
+            monkeypatch.setattr(RigtopApp, worker, lambda self: None)
+        sleep = time.sleep
+        monkeypatch.setattr(tui._time, "sleep", lambda s: sleep(min(s, 0.01)))
+        rig = MagicMock(civ_address=None)
+        rig.reconnect.return_value = True
+
+        async def go():
+            app = RigtopApp(rig=rig, sinks=[])
+            app._do_poll = MagicMock(side_effect=ConnectionError("rigctld is gone"))
+            said = []
+            app.notify = lambda text, **kw: said.append(kw["title"])
+            async with app.run_test() as pilot:
+                for _ in range(100):
+                    if "rigctld" in said:
+                        break
+                    await pilot.pause(0.02)
+            return said
+
+        assert "rigctld" in asyncio.run(go())

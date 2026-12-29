@@ -68,6 +68,7 @@ class RigctldLauncher:
         self.extra_args = extra_args or []
         self._proc: subprocess.Popen[bytes] | None = None
         self._stderr_thread: threading.Thread | None = None
+        self._lock = threading.RLock()  # stop() must not miss a process revive() is starting
 
     # ------------------------------------------------------------------
 
@@ -145,8 +146,24 @@ class RigctldLauncher:
             )
         logger.info("rigctld running (pid {})", self._proc.pid)
 
+    def revive(self) -> bool:
+        """Start rigctld again if it has ended by itself. True if it was started."""
+        with self._lock:
+            if self._proc is None or self._proc.poll() is None:
+                return False
+            logger.warning(
+                "rigctld ended by itself (exit code {:#x}), starting it again",
+                self._proc.returncode,
+            )
+            self.start()
+            return True
+
     def stop(self) -> None:
         """Terminate rigctld gracefully."""
+        with self._lock:
+            self._stop()
+
+    def _stop(self) -> None:
         if self._proc is None:
             return
         logger.info("Stopping rigctld (pid {})", self._proc.pid)
