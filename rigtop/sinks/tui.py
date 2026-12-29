@@ -7,7 +7,7 @@ import re
 import threading
 import time as _time
 from collections import deque
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from loguru import logger
 from rich.markup import escape
@@ -41,6 +41,11 @@ from rigtop.sources import Position, rig_own_fix
 from rigtop.sources.rigctld import optional_read
 from rigtop.watchdog import TxWatchdog
 from rigtop.zones import lookup as _zone_lookup
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from rigtop.sources.icom_civ import IcomFilter
 
 # ── APRS / message buffer classes (used by aprsis sink + cli.py) ───────────
 
@@ -509,6 +514,7 @@ class RigCommandPanel(Widget):
         self._pre_idx: int = 0
         self._nb_on: bool = False
         self._nr_on: bool = False
+        self._has_filters = isinstance(getattr(rig, "civ_address", None), int)
         self._data_active: bool = False
         self._updating = False
 
@@ -523,8 +529,16 @@ class RigCommandPanel(Widget):
         yield Button("Pre: off", id="pre-btn", classes="cycle")
         yield Button("NB: off", id="nb-btn", classes="cycle")
         yield Button("NR: off", id="nr-btn", classes="cycle")
-        if self._has_data:
-            yield Button("Data: off", id="data-btn", classes="cycle")
+        with Vertical(id="data-col"):  # stacked: a row has no room for one more at 120 columns
+            if self._has_data:
+                yield Button("Data: off", id="data-btn", classes="cycle")
+            if self._has_filters:
+                yield Button("FIL —", id="fil-btn", classes="cycle")
+
+    def show_filter(self, number: int | None, width: int | None) -> None:
+        if self._has_filters and self.is_mounted:
+            hz = f" {width}" if width else ""
+            self.query_one("#fil-btn", Button).label = f"FIL{number}{hz}" if number else "FIL —"
 
     def render_data(
         self,
@@ -763,7 +777,44 @@ class WaterfallPanel(Static):
 
 
 # Commands that would move the rig or start a transmitting modem during a satellite pass.
+_CIV_HINT = "Check that CI-V USB Echo Back is OFF and the CI-V address is the default"
 _BLOCKED_BY_SATELLITE = frozenset({"aprs", "packet", "dw", "freq"})
+
+
+#: What :help shows for each command. A test keeps it, the completions and the commands in step.
+COMMAND_HELP: dict[str, str] = {
+    "freq": "freq <MHz>",
+    "mode": "mode <MODE> [<width Hz>]",
+    "fil": "fil [1|2|3]",
+    "width": "width [<Hz>]",
+    "data": "data [on|off]",
+    "vol": "vol <0-100>",
+    "rf": "rf <0-100>",
+    "sql": "sql <0-100>",
+    "mic": "mic <0-100>",
+    "pwr": "pwr <0-100>",
+    "att": "att [off|<dB>]",
+    "pre": "pre [off|on]",
+    "clock": "clock [set]",
+    "sat": "sat [<name> [channel]|off]",
+    "aprs": "aprs [on|off]",
+    "aprsis": "aprsis [on|off]",
+    "packet": "packet [on|off]",
+    "beacon": "beacon [on|off]",
+    "dw": "dw [aprs]",
+    "msg": "msg <CALL> <text>",
+    "gps": "gps (or F2: GPS source via aprsd)",
+    "nmea": "nmea [on|off] (NMEA sentences)",
+    "gpsd": "gpsd [on|off] (gpsd server)",
+    "civ": "civ [on|off]",
+    "wsjtx": "wsjtx [on|off]",
+    "scan": "scan",
+    "info": "info",
+    "help": "help",
+    "q": "q",
+}
+#: Second names, left out of :help.
+COMMAND_ALIASES = {"send": "msg", "quit": "q"}
 
 
 class CommandSuggester(Suggester):
@@ -779,14 +830,16 @@ class CommandSuggester(Suggester):
         "civ": ["on", "off"],
         "data": ["on", "off"],
         "dw": ["aprs"],
-        "freq": [],
+        "freq": ["<MHz>"],
+        "fil": ["1", "2", "3"],
+        "width": ["<Hz>"],
         "help": [],
         "beacon": ["on", "off"],
-        "vol": [],
-        "rf": [],
-        "sql": [],
-        "mic": [],
-        "pwr": [],
+        "vol": ["<0-100>"],
+        "rf": ["<0-100>"],
+        "sql": ["<0-100>"],
+        "mic": ["<0-100>"],
+        "pwr": ["<0-100>"],
         "att": ["off", "6", "12", "18"],
         "pre": ["off", "on", "10", "20"],
         "info": [],
@@ -1357,6 +1410,11 @@ class RigtopApp(App[None]):
         content-align: center middle;
         text-style: bold;
     }
+    RigCommandPanel #data-col {
+        width: auto;
+        height: 3;
+        align: left middle;
+    }
     RigCommandPanel Select {
         width: 16;
         margin: 0 1;
@@ -1530,6 +1588,11 @@ class RigtopApp(App[None]):
         self._dw_active_config: str = ""  # track last-seen config name
         self._last_controls: dict[str, float | None] = {}
         self._ctrl_poll_n: int = 0
+        self._has_filters = isinstance(getattr(rig, "civ_address", None), int)
+        self._fil: int | None = None  # FIL1-3 last read from the radio
+        self._fil_seen: tuple = ()  # mode and width at that time: a change means read it again
+        self._fil_misses: int = 0
+        self._fil_retry_at: float = 0.0
 
     # ── Layout ──────────────────────────────────────────────────────────────
 
@@ -1556,7 +1619,7 @@ class RigtopApp(App[None]):
             yield Label("❯ ", id="cmd-prompt")
             yield Input(
                 placeholder=(
-                    "aprs | aprsis | packet | beacon on/off  •  nmea | gpsd | civ | wsjtx  •  q"
+                    "freq | mode | fil | width | data  •  aprs | packet | sat | msg  •  help | q"
                 ),
                 id="cmd-input",
                 suggester=CommandSuggester(),
@@ -1821,7 +1884,23 @@ class RigtopApp(App[None]):
                     controls[func] = last[func]
             result["controls"] = controls
 
+        if self._has_filters and raw_ptt is False:
+            self._poll_filter(rig, (mode, passband))
         return result
+
+    def _poll_filter(self, rig, seen: tuple) -> None:
+        """Read FIL1-3 every 5th poll, or when mode or width changed (poll thread)."""
+        now = _time.monotonic()
+        if now < self._fil_retry_at or (self._ctrl_poll_n and seen == self._fil_seen):
+            return
+        found = optional_read(rig.get_filter)
+        if found is not None:
+            self._fil, self._fil_seen, self._fil_misses = found.number, seen, 0
+            return
+        self._fil_misses += 1
+        if self._fil_misses >= 3:  # each unanswered question holds up the poll loop
+            self._fil, self._fil_misses, self._fil_retry_at = None, 0, now + 60
+            logger.warning("No answer about FIL1-3, asking again in 60 s. {}", _CIV_HINT)
 
     def _apply_wd_state(self, data: dict) -> None:
         """Reflect watchdog flags from a poll result and raise alerts (UI thread)."""
@@ -1939,7 +2018,9 @@ class RigtopApp(App[None]):
             self._last_controls = data["controls"]
         if self._rig is not None:
             self.query_one(RigControlPanel).render_data(self._last_controls)
-            self.query_one(RigCommandPanel).render_data(freq, mode, self._last_controls)
+            panel = self.query_one(RigCommandPanel)
+            panel.render_data(freq, mode, self._last_controls)
+            panel.show_filter(self._fil, passband)
         # Only feed the waterfall during RX — S-meter is meaningless while TX
         self.query_one(WaterfallPanel).push(None if ptt else meters.get("STRENGTH"))
 
@@ -1991,13 +2072,8 @@ class RigtopApp(App[None]):
 
     # ── Command execution ────────────────────────────────────────────────────
 
-    def execute_command(self, raw: str) -> None:
-        # A leading ":" is optional (":msg ..." as in the README, vi style).
-        parts = raw.strip().removeprefix(":").split()
-        if not parts:
-            return
-        cmd, args = parts[0].lower(), parts[1:]
-        dispatch = {
+    def _commands(self) -> dict[str, Callable[[list[str]], None]]:
+        return {
             "aprs": self._cmd_aprs,
             "aprsis": self._cmd_aprsis,
             "packet": self._cmd_packet,
@@ -2024,10 +2100,20 @@ class RigtopApp(App[None]):
             "gps": lambda _: self.action_gps_picker(),
             "sat": self._cmd_sat,
             "clock": self._cmd_clock,
+            "fil": self._cmd_fil,
+            "width": self._cmd_width,
             "scan": lambda _: self._cmd_scan(),
             "q": lambda _: self.action_quit(),
             "quit": lambda _: self.action_quit(),
         }
+
+    def execute_command(self, raw: str) -> None:
+        # A leading ":" is optional (":msg ..." as in the README, vi style).
+        parts = raw.strip().removeprefix(":").split()
+        if not parts:
+            return
+        cmd, args = parts[0].lower(), parts[1:]
+        dispatch = self._commands()
         fn = dispatch.get(cmd)
         if args and cmd in _BLOCKED_BY_SATELLITE and self._sat.holds_modem:
             self.notify(
@@ -2527,11 +2613,99 @@ class RigtopApp(App[None]):
                 freq_hz = 0
             raw_mode = "LSB" if freq_hz < 10_000_000 else "USB"
         mode = _ALIASES.get(raw_mode, raw_mode)
-        pb = int(args[1]) if len(args) > 1 else 0
+        try:
+            pb = int(args[1]) if len(args) > 1 else 0
+        except ValueError:
+            self.notify("Usage: mode <MODE> [<width Hz>]", severity="warning", markup=False)
+            return
         if self._rig.set_mode(mode, pb):
             self.notify(f"Mode → {mode}" + (f" ({pb} Hz)" if pb else ""))
         else:
             self.notify(f"Failed to set mode {mode}", severity="error")
+
+    # ── Filters ──────────────────────────────────────────────────────────────
+
+    def _filter_note(self, text: str, severity: str = "warning") -> None:
+        self.notify(text, title="Filter", severity=severity, markup=False)
+
+    def _rx_only(self) -> bool:
+        """True when the radio is known to be receiving; otherwise says why nothing is done."""
+        ptt = self._rig.get_ptt()
+        if ptt is not False:
+            why = "the radio is transmitting" if ptt else "PTT state unknown"
+            self._filter_note(f"Not changed: {why}")
+        return ptt is False
+
+    def _read_filter(self) -> IcomFilter | None:
+        now = self._rig.get_filter()
+        if now is None:
+            self._filter_note(f"The radio did not answer. {_CIV_HINT}", "error")
+        return now
+
+    def _show_filter(self, accepted: bool = True) -> None:
+        """Tell what the radio uses now, read back from it."""
+        now = self._read_filter()
+        if now is None:
+            return
+        width = self._rig.get_filter_width(now)
+        self._fil = now.number
+        self.query_one(RigCommandPanel).show_filter(now.number, width)
+        text = f"FIL{now.number}" + (f", {width} Hz" if width else "")
+        if accepted:
+            self._filter_note(text, "information")
+        else:
+            self._filter_note(f"The radio refused. Still {text}", "error")
+
+    def _cmd_fil(self, args: list[str]) -> None:
+        if self._rig is None:
+            self._filter_note("No CAT: choose the filter on the radio")
+        elif not self._has_filters:
+            self._filter_note("FIL1-3 can only be chosen on an IC-7300 or IC-705. Try :width")
+        elif not args:
+            self._show_filter()
+        elif len(args) > 1 or args[0] not in ("1", "2", "3"):
+            self._filter_note("Usage: fil [1|2|3]")
+        elif self._rx_only() and (now := self._read_filter()) is not None:
+            self._show_filter(self._rig.set_filter(now, int(args[0])))
+
+    @on(Button.Pressed, "#fil-btn")
+    def _next_filter(self) -> None:
+        self.execute_command(f"fil {(self._fil or 0) % 3 + 1}")
+
+    def _cmd_width(self, args: list[str]) -> None:
+        if self._rig is None:
+            self._filter_note("No CAT: set the width on the radio")
+            return
+        if len(args) > 1 or (args and not (args[0].isascii() and args[0].isdigit())):
+            self._filter_note("Usage: width [<Hz>], for example width 500")
+            return
+        if not self._has_filters:
+            self._width_by_hamlib(int(args[0]) if args else None)
+            return
+        if not args:
+            self._show_filter()
+            return
+        if not self._rx_only() or (now := self._read_filter()) is None:
+            return
+        limits, hz = now.width_limits, int(args[0])
+        if limits is None:
+            self._filter_note("The width is fixed in this mode. Use :fil 1, 2 or 3")
+        elif not limits[0] <= hz <= limits[1]:
+            self._filter_note(f"The width can be {limits[0]} to {limits[1]} Hz in this mode")
+        else:
+            self._show_filter(self._rig.set_filter_width(now, hz))
+
+    def _width_by_hamlib(self, hz: int | None) -> None:
+        mode, width = self._rig.get_mode_and_passband()
+        if hz is None:
+            self._filter_note(f"{width} Hz" if width else "Width unknown", "information")
+        elif not mode or not hz:
+            self._filter_note("Mode unknown" if hz else "Usage: width [<Hz>]")
+        elif self._rx_only():
+            if self._rig.set_mode(mode, hz):
+                self._filter_note(f"Asked for {hz} Hz in {mode}", "information")
+            else:
+                self._filter_note("The radio did not accept that width", "error")
 
     def _cmd_msg(self, args: list[str]) -> None:
         if len(args) < 2:
@@ -2598,30 +2772,12 @@ class RigtopApp(App[None]):
         self.notify("  ".join(parts) if parts else "No info")
 
     def _cmd_help(self) -> None:
-        cmds = (
-            "aprs [on|off]",
-            "aprsis [on|off]",
-            "packet [on|off]",
-            "beacon [on|off]",
-            "wsjtx [on|off]",
-            "nmea [on|off] (NMEA sentences)",
-            "gpsd [on|off] (gpsd server)",
-            "civ [on|off]",
-            "data [on|off]",
-            "dw [aprs]",
-            "freq <MHz>",
-            "mode <MODE>",
-            "send <CALL> <text>",
-            "info",
-            "scan",
-            "gps (or F2: GPS source via aprsd)",
-            "sat [<name> [channel]|off]",
-            "clock [set]",
-            "q",
-        )
         # markup=False: "[set]" would be taken for a style tag and left out
         self.notify(
-            "  ".join(cmds) + "\n':' = command line", title="Commands", timeout=8, markup=False
+            " · ".join(COMMAND_HELP.values()) + "\n':' = command line",
+            title="Commands",
+            timeout=8,
+            markup=False,
         )
 
     # ── Radio clock ──────────────────────────────────────────────────────────

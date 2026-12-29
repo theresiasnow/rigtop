@@ -38,10 +38,12 @@ from rigtop.sources.aprsd_position import AprsdPosition
 from rigtop.sources.aprsd_rigfix import MAX_FIX_AGE, WAITING, RigFixPoster, console_note
 from rigtop.sources.direwolf import DirewolfClient
 from rigtop.sources.gps2ip import Gps2ipSource
+from rigtop.sources.icom_civ import CIV_ADDRESSES
 from rigtop.sources.rigctld import RigctldSource
 
 _console = Console(highlight=False)
 HAMLIB_IC705 = 3085
+HAMLIB_IC7300 = 3073
 
 # ---------------------------------------------------------------------------
 # Resources dataclass — everything that needs to be shut down on exit
@@ -361,12 +363,18 @@ def _make_dw_launcher(
     return launcher, buf
 
 
-def _is_ic705(cfg: Config) -> bool:
-    """The model rigctld is started with decides; without one (rigctld runs elsewhere), the name."""
+def _hamlib_model(cfg: Config) -> int | None:
+    """The model rigctld is started with; without one (rigctld runs elsewhere), from the name."""
     rigctld = cfg.effective_rigctld()
     if rigctld is not None:
-        return rigctld.model == HAMLIB_IC705
-    return "ic705" in re.sub(r"[^a-z0-9]", "", cfg.rig.name.lower())
+        return rigctld.model
+    name = re.sub(r"[^a-z0-9]", "", cfg.rig.name.lower())
+    known = {"ic705": HAMLIB_IC705, "ic7300": HAMLIB_IC7300}
+    return next((model for key, model in known.items() if key in name), None)
+
+
+def _is_ic705(cfg: Config) -> bool:
+    return _hamlib_model(cfg) == HAMLIB_IC705
 
 
 def _connect_rig(cfg: Config, launcher: RigctldLauncher | None) -> RigctldSource | None:
@@ -380,7 +388,12 @@ def _connect_rig(cfg: Config, launcher: RigctldLauncher | None) -> RigctldSource
         f"  [cyan][5/8][/cyan] Connecting to rig"
         f" ([bold]{_esc(cfg.rig.name)}[/bold] @ {cfg.rig.host}:{cfg.rig.port})…"
     )
-    rig = RigctldSource(host=cfg.rig.host, port=cfg.rig.port, ic705=_is_ic705(cfg))
+    rig = RigctldSource(
+        host=cfg.rig.host,
+        port=cfg.rig.port,
+        ic705=_is_ic705(cfg),
+        civ_address=CIV_ADDRESSES.get(_hamlib_model(cfg)),
+    )
     try:
         rig.connect()
     except (ConnectionRefusedError, OSError) as e:

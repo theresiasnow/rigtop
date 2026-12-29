@@ -10,15 +10,15 @@ BCD: latitude 5 (dd mm.mmm, then 1 = north), longitude 6 (ddd mm.mmm, then 1 = e
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+
+from rigtop.sources.icom_civ import raw_answer
 
 # FD ends the reply. A4 is the IC-705's default CI-V address, E0 the controller's.
 READ_POSITION = "+\\send_raw 0xFD 0xFE:0xFE:0xA4:0xE0:0x23:0x00:0xFD"
 _HEADER = bytes.fromhex("fefee0a42300")
 _LENGTH = 27
-_ANSWER = re.compile(r"^Send raw answer:((?: 0x[0-9a-f]{2})+)\s*$", re.MULTILINE | re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -35,10 +35,9 @@ def reply_data(resp: str) -> bytes | None:
     rigctld returns the first frame it sees, which can also be our own question (CI-V USB Echo
     Back is on) or a frame the radio sent by itself (the dial was turned).
     """
-    match = _ANSWER.search(resp)
-    if match is None:
+    frame = raw_answer(resp)
+    if frame is None:
         return None
-    frame = bytes(int(token, 16) for token in match[1].split())
     if len(frame) != len(_HEADER) + _LENGTH + 1 or not frame.startswith(_HEADER):
         return None
     return frame[len(_HEADER) : -1] if frame[-1] == 0xFD else None

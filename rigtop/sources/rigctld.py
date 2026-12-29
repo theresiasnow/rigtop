@@ -14,7 +14,8 @@ from typing import Any
 import psutil
 from loguru import logger
 
-from rigtop.sources import GpsSource, Position, icom_gps, register_source
+from rigtop.sources import GpsSource, Position, icom_civ, icom_gps, register_source
+from rigtop.sources.icom_civ import IcomFilter
 
 #: Meter levels available during TX
 #: Friendly display names for well-known CAT client executables.
@@ -84,6 +85,7 @@ class RigctldSource(GpsSource):
         timeout: float = 5.0,
         *,
         ic705: bool = False,
+        civ_address: int | None = None,
     ):
         self.host = host
         self.port = port
@@ -99,6 +101,8 @@ class RigctldSource(GpsSource):
         # position support; after the first timeout we stop asking.
         self._position_supported = True
         self._ic705 = ic705  # read the position with the rig's own CI-V command instead
+        #: Set for an Icom radio whose FIL1-3 can be read and chosen (see icom_civ).
+        self.civ_address = civ_address
         self._reset_gps()
 
     def _reset_gps(self) -> None:
@@ -452,6 +456,45 @@ class RigctldSource(GpsSource):
     def set_func(self, func: str, on: bool) -> bool:
         """Set a rig function on or off (e.g. 'NB', 'NR'). Returns True on success."""
         return self._command_ok(f"+U {func} {1 if on else 0}")
+
+    def _civ(self, command: bytes, data: bytes = b"") -> bytes | None:
+        """Send one CI-V command; the answer without the repeated command, or None."""
+        if self.civ_address is None:
+            return None
+        ask = icom_civ.question(self.civ_address, command + data)
+        for _ in range(2):  # another frame (the dial was turned) can come first: ask once more
+            resp = self._send_command(ask)
+            if self._rprt(resp) != 0:
+                return None
+            body = icom_civ.answer(resp, self.civ_address)
+            if body in (icom_civ.ACCEPTED, icom_civ.REFUSED):
+                return body
+            if body is not None and not data and body.startswith(command):
+                return body[len(command) :]
+        return None
+
+    def get_filter(self) -> IcomFilter | None:
+        """Mode and FIL1-3 of an Icom radio; None if it gives no usable answer."""
+        return icom_civ.parse_filter(self._civ(icom_civ.SELECTED_MODE))
+
+    def set_filter(self, now: IcomFilter, number: int) -> bool:
+        """Choose FIL *number*, keeping the mode in *now*.  True if the radio accepted it."""
+        data = bytes((now.mode, now.data, number))
+        return self._civ(icom_civ.SELECTED_MODE, data) == icom_civ.ACCEPTED
+
+    def get_filter_width(self, now: IcomFilter) -> int | None:
+        """Width in Hz of the filter in *now*, asked from the radio, not Hamlib's cache."""
+        if now.width_limits is None:
+            return now.fixed_width
+        data = self._civ(icom_civ.WIDTH)
+        if data is None or len(data) != 1 or not data.hex().isdecimal():
+            return None
+        return now.step_width(int(data.hex()))
+
+    def set_filter_width(self, now: IcomFilter, hz: int) -> bool:
+        """Set the width of the filter in *now*.  True if the radio accepted it."""
+        step = bytes.fromhex(f"{now.width_step(hz):02d}")
+        return self._civ(icom_civ.WIDTH, step) == icom_civ.ACCEPTED
 
     def get_clock(self) -> datetime | None:
         """The radio's date and time, to the minute; None if they are not a valid date.
