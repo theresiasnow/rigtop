@@ -2619,7 +2619,10 @@ class RigtopApp(App[None]):
             "clock [set]",
             "q",
         )
-        self.notify("  ".join(cmds) + "\n':' = command line", title="Commands", timeout=8)
+        # markup=False: "[set]" would be taken for a style tag and left out
+        self.notify(
+            "  ".join(cmds) + "\n':' = command line", title="Commands", timeout=8, markup=False
+        )
 
     # ── Radio clock ──────────────────────────────────────────────────────────
 
@@ -2643,7 +2646,7 @@ class RigtopApp(App[None]):
         elif [a.lower() for a in args] == ["set"]:
             self._run_clock(self._clock.set)
         else:
-            self.notify("Usage: clock [set]", severity="warning")
+            self.notify("Usage: clock [set]", severity="warning", markup=False)
 
     # ── Satellites ───────────────────────────────────────────────────────────
 
