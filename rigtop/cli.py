@@ -27,6 +27,7 @@ from rigtop import zones
 from rigtop.app import run
 from rigtop.config import AprsdConfig, Config, SinkConfig, load_config, read_token_file
 from rigtop.direwolf_launcher import DirewolfLauncher
+from rigtop.graywolf_launcher import RECEIVE, GraywolfLauncher
 from rigtop.process_guard import on_console_close
 from rigtop.rigctld_launcher import RigctldLauncher
 from rigtop.sinks import PositionSink, create_sink
@@ -119,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-direwolf",
         action="store_true",
         default=False,
-        help="Don't auto-start Direwolf (assume it's already running)",
+        help="Don't auto-start the modem, Direwolf or Graywolf (assume it's already running)",
     )
     parser.add_argument(
         "--no-gps",
@@ -188,11 +189,10 @@ def _apply_cli_overrides(cfg: Config, args: argparse.Namespace) -> tuple[Config,
         cfg.rigctld = None
         cfg.rig.rigctld = None
     if args.no_direwolf:
-        if cfg.direwolf is not None:
-            cfg.direwolf.install_path = None
-        for rig in cfg.rigs:
-            if rig.direwolf is not None:
-                rig.direwolf.install_path = None
+        for owner in (cfg, *cfg.rigs):
+            for modem in (owner.direwolf, owner.graywolf):
+                if modem is not None:
+                    modem.install_path = None
     if args.no_gps:
         cfg.gps_fallback = None
     if args.no_mouse:
@@ -319,11 +319,12 @@ def _preload_zones() -> threading.Thread:
 
 
 def _make_dw_client(cfg: Config) -> DirewolfClient | None:
-    """KISS TCP client for the selected rig's effective Direwolf settings, if configured."""
-    dw_cfg = cfg.effective_direwolf()
-    if dw_cfg is None:
+    """KISS TCP client for the selected rig's effective modem settings, if configured."""
+    modem = cfg.effective_modem()
+    if modem is None:
         return None
-    return DirewolfClient(host=dw_cfg.host, port=dw_cfg.port)
+    label = cfg.modem_name().capitalize()
+    return DirewolfClient(host=modem.host, port=modem.port, label=label)
 
 
 def _rig_tag(cfg: Config) -> str:
@@ -333,10 +334,31 @@ def _rig_tag(cfg: Config) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "-", cfg.rig.name).strip("-").lower() or "rig"
 
 
+def _make_gw_launcher(cfg: Config) -> tuple[GraywolfLauncher | None, DirewolfBuffer | None]:
+    gw = cfg.effective_graywolf()
+    if gw is None or not gw.install_path:
+        _console.print("  [cyan][4/8][/cyan] Graywolf launcher [dim]— disabled[/dim]")
+        return None, None
+    databases = {"aprs": gw.aprs_config, "packet": gw.packet_config, RECEIVE: gw.receive_config}
+    _console.print("  [cyan][4/8][/cyan] Graywolf launcher [green]ready[/green] (on-demand)")
+    buf = DirewolfBuffer()
+    launcher = GraywolfLauncher(
+        install_path=gw.install_path,
+        source_configs={profile: Path(db) for profile, db in databases.items() if db},
+        stderr_callback=buf.push,
+        extra_args=gw.extra_args,
+        kiss_host=gw.host,
+        kiss_port=gw.port,
+    )
+    return launcher, buf
+
+
 def _make_dw_launcher(
     cfg: Config, config_dir: Path
 ) -> tuple[DirewolfLauncher | None, DirewolfBuffer | None]:
-    """Create a Direwolf launcher (started on-demand by :aprs / :packet)."""
+    """Create the launcher of the rig's modem (started on-demand by :aprs / :packet)."""
+    if cfg.modem_name() == "graywolf":
+        return _make_gw_launcher(cfg)
     dwcfg = cfg.effective_direwolf()
     if dwcfg is None or not dwcfg.install_path:
         _console.print("  [cyan][4/8][/cyan] Direwolf launcher [dim]— disabled[/dim]")
@@ -641,11 +663,12 @@ def _release_ptt(rig: RigctldSource) -> None:
 def _shutdown(res: AppResources) -> None:
     # Make the radio safe before printing anything: a console that blocks output (text selected
     # in its window) would hold up everything after the first line.
-    # Direwolf first: it can key the radio through rigctld, so PTT is released after it.
+    # The modem first: it can key the radio through rigctld, so PTT is released after it.
+    modem = getattr(res.dw_launcher or res.dw_client, "label", "Direwolf")
     if res.dw_client:
-        _step("Stopping Direwolf KISS client", res.dw_client.close, announce=False)
+        _step(f"Stopping {modem} KISS client", res.dw_client.close, announce=False)
     if res.dw_launcher:
-        _step("Stopping Direwolf", res.dw_launcher.stop, announce=False)
+        _step(f"Stopping {modem}", res.dw_launcher.stop, announce=False)
     rig = res.rig
     if rig is not None:
         # Our rigctld is about to stop, and the TX watchdog with it: nothing could end a

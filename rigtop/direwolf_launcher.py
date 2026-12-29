@@ -42,6 +42,10 @@ def _default_install_path() -> str:
 class DirewolfLauncher:
     """Spawn ``direwolf`` and keep a handle so we can tear it down later."""
 
+    label = "Direwolf"
+    #: False: any config can be made receive only. True: it takes a config made for that.
+    needs_receive_config = False
+
     def __init__(
         self,
         *,
@@ -227,15 +231,12 @@ class DirewolfLauncher:
 
     def _start_pipe(self, cmd: list[str], settle: float) -> None:
         """Non-Windows (or winpty fallback): spawn with stdout pipe."""
-        kwargs: dict = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         self._proc = subprocess.Popen(
             cmd,
             cwd=str(self.install_path),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            **kwargs,
+            **self._popen_kwargs(),
         )
         kill_with_parent(self._proc)
         if self._proc.stdout:
@@ -247,10 +248,19 @@ class DirewolfLauncher:
         time.sleep(settle)
         if self._proc.poll() is not None:
             raise RuntimeError(
-                f"Direwolf exited immediately (return code {self._proc.returncode}). "
+                f"{self.label} exited immediately (return code {self._proc.returncode}). "
                 f"Command: {' '.join(cmd)}"
             )
-        logger.info("Direwolf running (pid {})", self._proc.pid)
+        logger.info("{} running (pid {})", self.label, self._proc.pid)
+
+    def _popen_kwargs(self) -> dict:
+        return {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+
+    def _emit(self, line: str) -> None:
+        """Pass one line of output on."""
+        logger.debug("{}: {}", self.label.lower(), line)
+        if self.stderr_callback:
+            self.stderr_callback(line)
 
     def stop(self) -> None:
         """Terminate Direwolf gracefully."""
@@ -317,11 +327,9 @@ class DirewolfLauncher:
                 break
             line = raw.decode("utf-8", errors="replace").rstrip()
             if line:
-                logger.debug("direwolf: {}", line)
-                if self.stderr_callback:
-                    self.stderr_callback(line)
+                self._emit(line)
         if self.stderr_callback:
-            self.stderr_callback("[rigtop] Direwolf process ended")
+            self.stderr_callback(f"[rigtop] {self.label} process ended")
 
     @property
     def running(self) -> bool:

@@ -37,6 +37,7 @@ rigtop/
     civ_proxy.py   # Icom CI-V serial proxy (dedicated rigctld socket)
     console.py     # plain stdout sink
   direwolf_launcher.py  # start/stop Direwolf (ConPTY on Windows, pipe on Linux/Mac)
+  graywolf_launcher.py  # start/stop Graywolf ([modem] use); picks a database, never edits it
   rigctld_launcher.py   # start/stop rigctld subprocess
   process_guard.py      # Windows: cleanup on console close; children die with rigtop
   discovery.py          # LAN scan for radio services

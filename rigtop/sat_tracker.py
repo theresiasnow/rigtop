@@ -174,7 +174,7 @@ class SatTracker:
             self._unquiet(restored)
         except Exception as e:
             logger.exception("Cannot restore the modem after satellite reception")
-            self._say(f"Direwolf was not restored: {e}", "error")
+            self._say(f"The modem was not restored: {e}", "error")
 
     def _wanted(self, range_rate: float) -> int:
         assert self.channel is not None

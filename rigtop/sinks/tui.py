@@ -26,6 +26,7 @@ from textual.worker import get_current_worker
 
 from rigtop.config import RigConfig, SatellitesConfig
 from rigtop.geo import format_position, maidenhead
+from rigtop.graywolf_launcher import port_open
 from rigtop.rig_clock import RigClock
 from rigtop.sat_service import SatService, SatView
 from rigtop.sat_tracker import TrackState
@@ -778,7 +779,7 @@ class WaterfallPanel(Static):
 
 # Commands that would move the rig or start a transmitting modem during a satellite pass.
 _CIV_HINT = "Check that CI-V USB Echo Back is OFF and the CI-V address is the default"
-_BLOCKED_BY_SATELLITE = frozenset({"aprs", "packet", "dw", "freq"})
+_BLOCKED_BY_SATELLITE = frozenset({"aprs", "packet", "dw", "modem", "freq"})
 
 
 #: What :help shows for each command. A test keeps it, the completions and the commands in step.
@@ -814,7 +815,13 @@ COMMAND_HELP: dict[str, str] = {
     "q": "q",
 }
 #: Second names, left out of :help.
-COMMAND_ALIASES = {"send": "msg", "quit": "q"}
+COMMAND_ALIASES = {"send": "msg", "quit": "q", "modem": "dw"}
+
+
+def _modem_name(*parts) -> str:
+    """ "Direwolf" or "Graywolf", from the launcher or the KISS client."""
+    labels = (getattr(part, "label", None) for part in parts)
+    return next((label for label in labels if isinstance(label, str)), "Direwolf")
 
 
 class CommandSuggester(Suggester):
@@ -830,6 +837,7 @@ class CommandSuggester(Suggester):
         "civ": ["on", "off"],
         "data": ["on", "off"],
         "dw": ["aprs"],
+        "modem": ["aprs"],
         "freq": ["<MHz>"],
         "fil": ["1", "2", "3"],
         "width": ["<Hz>"],
@@ -1291,7 +1299,7 @@ class ConnectionBar(Static):
             colour = "green" if running else "dim"
             row = Text()
             row.append(f" {icon} ", style=colour)
-            row.append("Direwolf", style="bold" if running else "dim")
+            row.append(_modem_name(dw_launcher), style="bold" if running else "dim")
             if profile:
                 row.append(f"  {profile}", style=colour)
             row.append("  running" if running else "  stopped", style=colour)
@@ -1551,12 +1559,14 @@ class RigtopApp(App[None]):
         self._watchdog = watchdog
         self._beacon_disabled = beacon_disabled
 
+        self._modem_name = _modem_name(dw_launcher, dw_client)
         self._sat_config = satellites or SatellitesConfig()
         self._sat = SatService(
             self._sat_config,
             rig,
             launcher=dw_launcher,
             beacon_enabled=lambda: not self._beacon_disabled,
+            foreign_modem=self._foreign_graywolf,
             on_view=lambda view: self.call_from_thread(self._show_satellites, view),
             on_event=lambda severity, text: self.call_from_thread(
                 self.notify, text, title="Satellites", severity=severity, markup=False
@@ -1716,10 +1726,12 @@ class RigtopApp(App[None]):
 
     def _update_dw_title(self) -> None:
         pkts = self._dw_buffer.packet_count if self._dw_buffer else 0
+        if self._modem_name == "Graywolf" and self._dw_client is not None:
+            pkts = self._dw_client.rx_count  # its log lines are not one per packet
         cfg = self._dw_launcher.active_config or "—" if self._dw_launcher else "—"
         state = "running" if (self._dw_launcher and self._dw_launcher.running) else "stopped"
         dw_log = self.query_one("#dw-log", RichLog)
-        dw_log.border_title = f"Direwolf  {state} ({cfg})  {pkts} pkts"
+        dw_log.border_title = f"{self._modem_name}  {state} ({cfg})  {pkts} pkts"
 
     # ── Poll loop ────────────────────────────────────────────────────────────
 
@@ -2083,6 +2095,7 @@ class RigtopApp(App[None]):
             "civ": self._cmd_civ,
             "data": self._cmd_data,
             "dw": self._cmd_dw,
+            "modem": self._cmd_dw,
             "beacon": self._cmd_beacon,
             "vol": self._cmd_vol,
             "rf": self._cmd_rf,
@@ -2409,19 +2422,17 @@ class RigtopApp(App[None]):
     def _cmd_dw(self, args: list[str]) -> None:
         lnchr = self._dw_launcher
         if lnchr is None:
-            self.notify("Direwolf not configured", severity="warning")
+            self.notify(
+                f"{self._modem_name}: no install_path set, so rigtop does not start it",
+                severity="warning",
+            )
             return
         if not args:
             state = "running" if lnchr.running else "stopped"
             cfg = lnchr.active_config or "—"
-            self.notify(f"Direwolf: {state} ({cfg})")
+            self.notify(f"{self._modem_name}: {state} ({cfg})")
             return
-        profile = args[0].lower()
-        conf = lnchr.install_path / f"direwolf-{profile}.conf"
-        if not conf.is_file():
-            self.notify(f"Config not found: {conf}", severity="error")
-            return
-        self._start_direwolf(profile)
+        self._start_direwolf(args[0].lower())
 
     def _cmd_beacon(self, args: list[str]) -> None:
         aprsis_sinks = [
@@ -2439,9 +2450,11 @@ class RigtopApp(App[None]):
                 self.notify(f"Beacon: {state}  (interval {sink._interval}s)")
             elif dw_active:
                 state = "OFF" if self._beacon_disabled else "ON"
-                self.notify(f"Beacon: {state}  (RF via Direwolf TBEACON)")
+                self.notify(f"Beacon: {state}  (RF via {self._rf_beacon})")
             else:
-                self.notify("Beacon: no APRS-IS sink or Direwolf active", severity="warning")
+                self.notify(
+                    f"Beacon: no APRS-IS sink or {self._modem_name} active", severity="warning"
+                )
             return
 
         action = args[0].lower()
@@ -2455,7 +2468,7 @@ class RigtopApp(App[None]):
             if aprsis_sinks:
                 parts.append("APRS-IS")
             if dw_active:
-                parts.append("RF (Direwolf TBEACON)")
+                parts.append(f"RF ({self._rf_beacon})")
             label = " + ".join(parts) if parts else "beaconing"
             self.notify(f"Beacon ON — {label}", title="Beacon")
         elif action == "off":
@@ -2861,6 +2874,28 @@ class RigtopApp(App[None]):
         threading.Thread(target=_run, daemon=True).start()
         self.notify("Scanning LAN…")
 
+    # ── Modem helpers ──────────────────────────────────────────────────────────
+
+    @property
+    def _rf_beacon(self) -> str:
+        return "Direwolf TBEACON" if self._modem_name == "Direwolf" else "as set up in Graywolf"
+
+    def _modem_error(self, error: Exception) -> None:
+        self.notify(
+            str(error),
+            title=f"{self._modem_name} error",
+            severity="warning",
+            timeout=10,
+            markup=False,
+        )
+
+    def _foreign_graywolf(self) -> bool:
+        """A Graywolf that rigtop did not start answers on the KISS port."""
+        client, lnchr = self._dw_client, self._dw_launcher
+        if self._modem_name != "Graywolf" or client is None or (lnchr and lnchr.running):
+            return False
+        return port_open(*client.address)
+
     # ── Direwolf helpers ─────────────────────────────────────────────────────
 
     def _start_direwolf(self, profile: str) -> None:
@@ -2877,30 +2912,25 @@ class RigtopApp(App[None]):
         if not src.is_file():
             self.notify(f"Config not found: {src}", severity="error")
             return
-        self.notify(f"Direwolf starting ({profile})…")
+        self.notify(f"{self._modem_name} starting ({profile})…")
         beacon_enabled = not self._beacon_disabled
 
         def _do() -> None:
             try:
                 with self._sat.modem_lock:
                     if self._sat.holds_modem:
-                        logger.warning("Direwolf not switched: the rig is on a satellite")
+                        logger.warning("Modem not switched: the rig is on a satellite")
                         return
                     lnchr.switch_config(profile, beacon_enabled=beacon_enabled)
                     if not lnchr.running:
                         lnchr.start()
-            except (FileNotFoundError, RuntimeError) as e:
-                self.call_from_thread(
-                    self.notify,
-                    str(e),
-                    "Direwolf error",
-                    6,
-                )
+            except (OSError, RuntimeError) as e:
+                self.call_from_thread(self._modem_error, e)
 
         threading.Thread(target=_do, daemon=True).start()
 
     def _restart_direwolf_for_beacon(self, enabled: bool) -> None:
-        """Regenerate active config with TBEACON toggled and restart Direwolf."""
+        """Restart the modem with its beacons on or off."""
         lnchr = self._dw_launcher
         if lnchr is None or not lnchr.running:
             return
@@ -2909,18 +2939,16 @@ class RigtopApp(App[None]):
         profile = lnchr._active_profile
         if profile is None:
             return
-        self.notify("Direwolf restarting to apply beacon change…")
+        self.notify(f"{self._modem_name} restarting to apply beacon change…")
 
         def _do() -> None:
             try:
                 with self._sat.modem_lock:
                     if self._sat.holds_modem:
                         return
-                    lnchr.generate_active_config(profile, beacon_enabled=enabled)
-                    lnchr.stop()
-                    lnchr.start()
+                    lnchr.switch_config(profile, beacon_enabled=enabled)
             except Exception as e:
-                self.call_from_thread(self.notify, str(e), "Direwolf error", 6)
+                self.call_from_thread(self._modem_error, e)
 
         threading.Thread(target=_do, daemon=True).start()
 
