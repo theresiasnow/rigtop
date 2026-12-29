@@ -1,3 +1,9 @@
+## v0.24.1 (2026-12-29)
+
+### Fix
+
+- **tui**: show [set] and [aprs] in the help popup (#97)
+
 ## v0.24.0 (2026-12-28)
 
 ### Feat
