@@ -1,3 +1,9 @@
+## v0.25.0 (2026-12-29)
+
+### Feat
+
+- **rig**: choose FIL1-3 and set the filter width (#98)
+
 ## v0.24.1 (2026-12-29)
 
 ### Fix
