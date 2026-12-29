@@ -77,6 +77,7 @@ class SatService:
         *,
         launcher=None,
         beacon_enabled: Callable[[], bool] = lambda: True,
+        foreign_modem: Callable[[], bool] = lambda: False,  # one that rigtop cannot silence
         on_view: Callable[[SatView], None],
         on_event: Callable[[str, str], None],  # (severity, text)
         alive: Callable[[], bool],
@@ -89,7 +90,9 @@ class SatService:
         self.modem_lock = threading.Lock()
         self._min_elevation = config.min_elevation
         self._launcher = launcher
+        self._modem_name = getattr(launcher, "label", "Direwolf")
         self._beacon_enabled = beacon_enabled
+        self._foreign_modem = foreign_modem
         self._on_view = on_view
         self._on_event = on_event
         self._alive = alive
@@ -135,18 +138,25 @@ class SatService:
     def find(self, sat: str, name: str = "") -> SatChannelConfig | None:
         return find_channel(self.channels, sat, name)
 
-    # ── Direwolf ─────────────────────────────────────────────────────────────
+    # ── Modem ────────────────────────────────────────────────────────────────
 
     def _quiet_modem(self, ch: SatChannelConfig) -> None:
-        """Make Direwolf unable to key the rig, and run it if *ch* carries packet."""
+        """Make the modem unable to key the rig, and run it if *ch* carries packet."""
         lnchr = self._launcher
         with self.modem_lock:
+            if self._foreign_modem():
+                raise RuntimeError(
+                    "a modem started outside rigtop is running and could transmit: stop it first"
+                )
             running = lnchr is not None and lnchr.running
             if self._modem is None:
                 self._modem = (running, lnchr.active_config if running else None)
             if lnchr is None or not (running or ch.packet):
                 return
             try:
+                if getattr(lnchr, "needs_receive_config", False):
+                    self._quiet_by_config(ch, lnchr, running)
+                    return
                 profile = self._receive_profile(ch, lnchr, running)
                 if profile is None:
                     self._tracker.events.append(
@@ -160,8 +170,22 @@ class SatService:
                 if lnchr.running:
                     raise
                 # Not running means it cannot transmit either: go on without decoding.
-                logger.warning("Direwolf did not start for satellite reception: {}", e)
-                self._tracker.events.append(("warning", f"Direwolf did not start: {e}"))
+                logger.warning("The modem did not start for satellite reception: {}", e)
+                self._tracker.events.append(("warning", f"{self._modem_name} did not start: {e}"))
+
+    def _quiet_by_config(self, ch: SatChannelConfig, lnchr, running: bool) -> None:
+        """For a modem that only its own receive_config can make receive only (Graywolf)."""
+        if running:
+            lnchr.stop()
+        if not ch.packet:
+            return
+        if "receive" not in lnchr.source_configs:
+            self._tracker.events.append(
+                ("warning", f"No {self._modem_name} receive_config: listening without decoding")
+            )
+            return
+        lnchr.switch_config("receive", receive_only=True)
+        lnchr.start()
 
     @staticmethod
     def _receive_profile(ch: SatChannelConfig, lnchr, running: bool) -> str | None:
@@ -174,7 +198,7 @@ class SatService:
         return lnchr.active_config if running else None
 
     def _release_modem(self, restored: bool) -> None:
-        """Put Direwolf back as it was; it stays receive only if the rig is not *restored*."""
+        """Put the modem back as it was; it stays quiet if the rig is not *restored*."""
         lnchr = self._launcher
         with self.modem_lock:
             before, self._modem = self._modem, None
@@ -186,8 +210,12 @@ class SatService:
                     lnchr.stop()
                 return
             if not restored:
+                state = "receive only" if lnchr.running else "stopped"
                 self._tracker.events.append(
-                    ("warning", f"Direwolf stays receive only; :dw {profile} restarts it normally")
+                    (
+                        "warning",
+                        f"{self._modem_name} stays {state}; :dw {profile} restarts it normally",
+                    )
                 )
                 return
             lnchr.switch_config(profile, beacon_enabled=self._beacon_enabled())

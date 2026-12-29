@@ -192,6 +192,20 @@ tx_timeout = 120       # seconds (minimum 10)
 # aprs_config   = "c:\\direwolf\\direwolf-aprs-digirig.conf"
 # packet_config = "c:\\direwolf\\direwolf-packet-digirig.conf"
 
+# --- Graywolf instead of Direwolf (optional) ---
+# [modem] decides which one is used; a [[rig]] can override it with modem = "graywolf".
+# Each *_config is a Graywolf database, set up in Graywolf's own web page. See the README for
+# what rigtop does when beacons are off and during satellite passes.
+# [modem]
+# use = "graywolf"      # or "direwolf" (default)
+#
+# [graywolf]
+# port = 8001           # KISS TCP port set up in Graywolf
+# install_path = 'C:\Program Files\Graywolf'            # leave out to connect only
+# aprs_config = 'C:\ProgramData\Graywolf\graywolf.db'
+# packet_config = 'C:\ProgramData\Graywolf\packet.db'
+# receive_config = 'C:\ProgramData\Graywolf\receive.db'  # must not be able to transmit
+
 # --- Satellites (optional; :sat works without this) ---
 # [satellites]
 # show = true            # show the pass panel at startup (instead of Propagation)

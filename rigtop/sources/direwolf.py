@@ -1,4 +1,4 @@
-"""Direwolf KISS TCP client — receives local RF APRS decodes."""
+"""KISS TCP client for Direwolf or Graywolf — receives local RF APRS decodes."""
 
 from __future__ import annotations
 
@@ -91,7 +91,8 @@ def _ax25_to_tnc2(frame: bytes) -> str | None:
 class DirewolfClient:
     """Background KISS TCP client that feeds decoded RF packets into an AprsBuffer."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 8001) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 8001, label: str = "Direwolf") -> None:
+        self.label = label
         self._host = host
         self._port = port
         self._sock: socket.socket | None = None
@@ -100,6 +101,10 @@ class DirewolfClient:
         self._connected = False
         self._rx_count = 0
         self.aprs_buffer = None  # set by main.py
+
+    @property
+    def address(self) -> tuple[str, int]:
+        return self._host, self._port
 
     @property
     def connected(self) -> bool:
@@ -124,9 +129,9 @@ class DirewolfClient:
             sock.settimeout(5)
             self._sock = sock
             self._connected = True
-            logger.info("Direwolf KISS connected to {}:{}", self._host, self._port)
+            logger.info("{} KISS connected to {}:{}", self.label, self._host, self._port)
         except OSError as e:
-            logger.warning("Direwolf KISS connection failed: {}", e)
+            logger.warning("{} KISS connection failed: {}", self.label, e)
             self._connected = False
             return False
         else:
@@ -148,7 +153,7 @@ class DirewolfClient:
                     except TimeoutError:
                         continue
                     if not data:
-                        raise ConnectionError("Direwolf KISS disconnected")
+                        raise ConnectionError(f"{self.label} KISS disconnected")
                     buf.extend(data)
 
                     # Extract complete KISS frames
@@ -178,13 +183,13 @@ class DirewolfClient:
                         tnc2 = _ax25_to_tnc2(ax25)
                         if tnc2:
                             self._rx_count += 1
-                            logger.info("Direwolf RF: {}", tnc2)
+                            logger.info("{} RF: {}", self.label, tnc2)
                             if self.aprs_buffer is not None:
                                 self.aprs_buffer.push(tnc2, source="rf-local")
 
             except (OSError, ConnectionError) as e:
                 if not self._stop.is_set():
-                    logger.warning("Direwolf KISS error: {} — reconnecting", e)
+                    logger.warning("{} KISS error: {} — reconnecting", self.label, e)
                 self._connected = False
                 if self._sock:
                     try:
@@ -212,7 +217,7 @@ class DirewolfClient:
         )
         return [
             {
-                "label": "DW KISS",
+                "label": "GW KISS" if self.label == "Graywolf" else "DW KISS",
                 "kind": "tcp",
                 "status": status,
                 "address": f"{self._host}:{self._port}",
@@ -221,4 +226,4 @@ class DirewolfClient:
         ]
 
     def __str__(self) -> str:
-        return f"direwolf-kiss@{self._host}:{self._port}"
+        return f"{self.label.lower()}-kiss@{self._host}:{self._port}"

@@ -1,6 +1,6 @@
 # Graywolf as an alternative to Direwolf
 
-Status: waiting for approval.
+Status: approved 2026-12-29 and built.
 
 ## Why
 
@@ -49,7 +49,8 @@ the README will say so.
 - One modem at a time. rigtop never starts both and never falls back to the other one.
 - No Graywolf password or REST calls in rigtop. Its APRS messaging is not used.
 - Stopping asks Graywolf to shut down cleanly first, so that it can release PTT, and makes sure its
-  `graywolf-modem` child process ends too.
+  `graywolf-modem` child process ends too. On Windows that is Ctrl+Break in rigtop's own console:
+  Graywolf 0.14.14 does not react to Ctrl+C from a pseudo console, which is how Direwolf is run.
 - Nothing starts when rigtop starts, as today.
 
 ## Approaches

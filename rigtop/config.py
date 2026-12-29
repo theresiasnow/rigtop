@@ -56,6 +56,8 @@ class RigConfig(BaseModel):
     has_cat: bool = True  # False for a radio with no CAT/rigctld (e.g. behind a Digirig): no rig
     rigctld: RigctldConfig | None = None  # per-rig serial config; overrides global [rigctld]
     direwolf: DirewolfConfig | None = None  # per-rig Direwolf settings; overlay on [direwolf]
+    modem: ModemName | None = None  # overrides [modem] use
+    graywolf: GraywolfConfig | None = None  # per-rig Graywolf settings; overlay on [graywolf]
 
     @field_validator("att_steps")
     @classmethod
@@ -154,6 +156,7 @@ class WatchdogConfig(BaseModel):
 
 #: Direwolf settings that bind a profile to one radio's sound card and PTT.
 PROFILE_CONFIG_KEYS = frozenset({"aprs_config", "packet_config"})
+GRAYWOLF_CONFIG_KEYS = PROFILE_CONFIG_KEYS | {"receive_config"}
 
 
 class DirewolfConfig(BaseModel):
@@ -165,6 +168,25 @@ class DirewolfConfig(BaseModel):
     extra_args: list[str] = Field(default_factory=list)
     aprs_config: str | None = None  # path to source APRS Direwolf config file
     packet_config: str | None = None  # path to source packet/BBS Direwolf config file
+
+
+class GraywolfConfig(BaseModel):
+    """Graywolf KISS TCP + optional launcher. Each ``*_config`` is a Graywolf database."""
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8001, ge=1, le=65535)
+    install_path: str | None = None  # set to enable launcher
+    extra_args: list[str] = Field(default_factory=list)
+    aprs_config: str | None = None
+    packet_config: str | None = None
+    receive_config: str | None = None  # the operator's word that this one cannot transmit
+
+
+ModemName = Literal["direwolf", "graywolf"]
+
+
+class ModemConfig(BaseModel):
+    use: ModemName = "direwolf"
 
 
 class BbsConfig(BaseModel):
@@ -312,6 +334,8 @@ class Config(BaseModel):
     aprsd: AprsdConfig | None = None
     satellites: SatellitesConfig = Field(default_factory=SatellitesConfig)
     direwolf: DirewolfConfig | None = None
+    graywolf: GraywolfConfig | None = None
+    modem: ModemConfig = Field(default_factory=ModemConfig)
     watchdog: WatchdogConfig | None = None
     sinks: list[SinkConfig] = Field(default_factory=lambda: [SinkConfig(type="tui")])
 
@@ -332,16 +356,21 @@ class Config(BaseModel):
         global config. A rig without its own block uses the global one as is. None when
         neither is configured.
         """
-        rig_dw = self.rig.direwolf
-        if rig_dw is None:
-            return self.direwolf
-        if self.direwolf is None:
-            return rig_dw
-        overrides = rig_dw.model_dump(exclude_unset=True)
-        if overrides.keys() & PROFILE_CONFIG_KEYS:
-            for key in PROFILE_CONFIG_KEYS:
-                overrides.setdefault(key, None)
-        return self.direwolf.model_copy(update=overrides)
+        return _overlay(self.direwolf, self.rig.direwolf, PROFILE_CONFIG_KEYS)
+
+    def effective_graywolf(self) -> GraywolfConfig | None:
+        """``[rig.graywolf]`` over ``[graywolf]``, by the same rules as Direwolf."""
+        return _overlay(self.graywolf, self.rig.graywolf, GRAYWOLF_CONFIG_KEYS)
+
+    def modem_name(self, rig: RigConfig | None = None) -> ModemName:
+        """The modem of *rig*, or of the selected one."""
+        return (rig or self.rig).modem or self.modem.use
+
+    def effective_modem(self) -> DirewolfConfig | GraywolfConfig | None:
+        """Settings of the one modem the selected rig uses."""
+        if self.modem_name() == "graywolf":
+            return self.effective_graywolf()
+        return self.effective_direwolf()
 
     def rig_owns_direwolf_profiles(self) -> bool:
         """True when the selected rig's ``[rig.direwolf]`` sets its own profile configs."""
@@ -367,6 +396,18 @@ class Config(BaseModel):
                 return
         available = ", ".join(r.name for r in self.rigs)
         raise ValueError(f"Unknown rig '{name}'. Available: {available}")
+
+
+def _overlay[M: BaseModel](
+    shared: M | None, own: M | None, config_keys: frozenset[str]
+) -> M | None:
+    if shared is None or own is None:
+        return own or shared
+    overrides = own.model_dump(exclude_unset=True)
+    if overrides.keys() & config_keys:
+        for key in config_keys:
+            overrides.setdefault(key, None)
+    return shared.model_copy(update=overrides)
 
 
 def _parse_rigs(data: dict) -> list[RigConfig]:
@@ -443,8 +484,13 @@ def load_config(path: Path | None) -> Config:
         aprsd=aprsd,
         satellites=SatellitesConfig(**data.get("satellites", {})),
         direwolf=DirewolfConfig(**direwolf_raw) if direwolf_raw else None,
+        graywolf=GraywolfConfig(**data["graywolf"]) if data.get("graywolf") else None,
+        modem=ModemConfig(**data.get("modem", {})),
         watchdog=WatchdogConfig(**watchdog_raw) if watchdog_raw else None,
         sinks=sinks,
     )
+    for rig in cfg.rigs:
+        if cfg.modem_name(rig) == "graywolf" and not (cfg.graywolf or rig.graywolf):
+            raise ValueError(f"config: rig '{rig.name}' uses Graywolf, but there is no [graywolf]")
     cfg.select_rig()
     return cfg

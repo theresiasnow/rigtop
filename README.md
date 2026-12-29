@@ -191,6 +191,43 @@ port = 8001           # Direwolf KISS TCP port
 install_path = "c:\\direwolf"  # set to enable launcher
 ```
 
+### Graywolf instead of Direwolf
+
+`[modem] use` decides which modem rigtop uses. Without it that is Direwolf, as before.
+
+```toml
+[modem]
+use = "graywolf"      # or "direwolf"
+
+[graywolf]
+host = "127.0.0.1"
+port = 8001           # the KISS TCP port set up in Graywolf
+install_path = 'C:\Program Files\Graywolf'            # leave out to connect only, never start it
+aprs_config = 'C:\ProgramData\Graywolf\graywolf.db'  # for :aprs on
+# packet_config  = 'C:\ProgramData\Graywolf\packet.db'   # for :packet on
+# receive_config = 'C:\ProgramData\Graywolf\receive.db'  # cannot transmit; for :sat iss
+# extra_args = ["-http", "127.0.0.1:8081"]
+```
+
+One radio can differ from the others: set `modem = "graywolf"` in its `[[rig]]` block. A
+`[rig.graywolf]` block is laid over `[graywolf]` in the same way as `[rig.direwolf]`.
+
+Set Graywolf up once in its own web page: sound card, PTT, and a KISS interface of type TCP on
+`port`. After that `:aprs`, `:packet` and `:dw` (or `:modem`) work as with Direwolf: Graywolf is
+started when needed and stopped afterwards. Rigtop runs one modem at a time and never falls back to
+the other one.
+
+Rigtop cannot change Graywolf's settings, only choose a database (`*_config`). Therefore:
+
+- **Beacons off** (`:beacon off`, `--no-beacon`): Graywolf is not run, because it could still send
+  the beacons set up in it. Only `receive_config` is allowed then.
+- **Satellites:** Graywolf is stopped during a pass and started again afterwards. For ISS packet it
+  runs `receive_config`; without one rigtop listens but nothing is decoded.
+- **`receive_config` is your word that it cannot transmit.** Make a second database, set PTT to
+  `none` on every channel and turn beacons, digipeater and iGate transmit off. Rigtop cannot check it.
+- **A Graywolf started outside rigtop** cannot be silenced, so `:sat` does not tune while one runs,
+  and rigtop does not start a second one.
+
 ### TX watchdog
 
 Forces PTT off if the radio transmits continuously for longer than `tx_timeout` seconds.
@@ -326,7 +363,7 @@ The TUI uses a vim-style command interface. Press `:` to enter command mode.
 | `:civ` | `[on\|off]` | Toggle CI-V proxy sink |
 | `:wsjtx` | `[on\|off]` | Toggle WSJT-X grid updates |
 | `:beacon` | `[on\|off]` | Enable/disable outgoing APRS-IS position beacon |
-| `:dw` | `[aprs\|bbs]` | Show Direwolf status or switch config profile |
+| `:dw` / `:modem` | `[aprs\|packet]` | Show the state of the modem (Direwolf or Graywolf) or start it with a profile |
 | `:msg` / `:send` | `CALL text` | Send an APRS message via APRS-IS |
 | `:gps` / `F2` | | Choose the own-position (GPS) source through aprsd (see below) |
 | `:clock` | `[set]` | Compare the radio's clock with the PC, or set it (see below) |
@@ -671,6 +708,7 @@ rigtop/
   zones.py                 CQ/IARU zone + country lookup from lat/lon
   rigctld_launcher.py      Spawn and manage rigctld subprocess
   direwolf_launcher.py     Start/stop Direwolf via winpty (Windows PTY)
+  graywolf_launcher.py     Start/stop Graywolf, the alternative to Direwolf
   discovery.py             LAN scan for radio services
   sources/
     __init__.py            Position dataclass, GpsSource ABC, registry
