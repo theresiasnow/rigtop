@@ -312,13 +312,19 @@ The TUI uses a vim-style command interface. Press `:` to enter command mode.
 |---------|-----------|-------------|
 | `:freq` | `[Hz\|MHz]` | Show or set rig frequency. Values < 1 MHz are treated as MHz. |
 | `:mode` | `[MODE [passband]]` | Show or set rig mode (FM, USB, LSB, CW, AM, …) |
+| `:fil` | `[1\|2\|3]` | Show or choose FIL1-3 (IC-7300 and IC-705, see below) |
+| `:width` | `[Hz]` | Show or set the width of the filter in use, e.g. `:width 500` (see below) |
 | `:data` | `[on\|off]` | Toggle data mode (e.g. USB → PKTUSB, FM → PKTFM) |
+| `:vol` `:rf` `:sql` `:mic` `:pwr` | `[0-100]` | Show or set volume, RF gain, squelch, mic gain or power in % |
+| `:att` | `[off\|dB]` | Show or set the attenuator |
+| `:pre` | `[off\|on]` | Show or set the preamp |
 | `:aprs` | `[on\|off]` | Show status or toggle all APRS sinks (NMEA + APRS-IS) |
 | `:aprsis` | `[on\|off]` | Toggle APRS-IS (internet gateway) only |
 | `:packet` | `[on\|off]` | QSY to packet BBS frequency/mode and start Direwolf |
 | `:nmea` | `[on\|off]` | Toggle all NMEA sinks |
 | `:gpsd` | `[on\|off]` | Toggle gpsd server sink |
 | `:civ` | `[on\|off]` | Toggle CI-V proxy sink |
+| `:wsjtx` | `[on\|off]` | Toggle WSJT-X grid updates |
 | `:beacon` | `[on\|off]` | Enable/disable outgoing APRS-IS position beacon |
 | `:dw` | `[aprs\|bbs]` | Show Direwolf status or switch config profile |
 | `:msg` / `:send` | `CALL text` | Send an APRS message via APRS-IS |
@@ -363,6 +369,19 @@ rigtop keeps working and `F2` says why it is unavailable. With `--console` only 
 summary is printed, when the source, fix state, selection or note changes (not as the reading
 ages). Polling uses `[aprsd] poll_interval` (at least 2 s); rigtop only calls aprsd's REST API for
 this and never opens a GPS device itself.
+
+### Filters
+
+On an IC-7300 or IC-705 the button under `Data` shows the filter in use and its width, for example
+`FIL2 2400`. Press it to step through FIL1, FIL2 and FIL3, or use `:fil 1`, `:fil 2`, `:fil 3`.
+
+- `:width 500` changes the filter in use and leaves the mode alone. The radio **remembers** it, as if
+  it had been set on the front panel. SSB and CW take 50 to 3600 Hz, RTTY 50 to 2700, AM 200 to 10000.
+- FM widths are fixed (15, 10 and 7 kHz): use `:fil`.
+- Nothing is changed during TX. rigtop reads the result back from the radio and shows that.
+- rigtop asks the radio with CI-V through rigctld. If it says that the radio did not answer, set CI-V
+  USB Echo Back to OFF and the CI-V address to its default (94h for the IC-7300, A4h for the IC-705).
+- Other radios have `:width` only, through Hamlib.
 
 ### Radio clock
 
@@ -542,7 +561,7 @@ rigctld -m 3085 -r COM9 -s 19200 -T 127.0.0.1 -t 4532 -vvv
 rigctld -m 3085 -r /dev/ttyUSB0 -s 19200 -T 127.0.0.1 -t 4532 -vvv
 ```
 
-Common Hamlib models: 3085 = IC-705, 3073 = IC-7300, 3060 = IC-9700.
+Common Hamlib models: 3085 = IC-705, 3073 = IC-7300, 3081 = IC-9700.
 
 ## Architecture
 

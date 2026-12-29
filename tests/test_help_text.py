@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from textual.widgets._toast import Toast
 
-from rigtop.sinks.tui import RigtopApp
+from rigtop.sinks.tui import COMMAND_ALIASES, COMMAND_HELP, CommandSuggester, RigtopApp
 
 
 @pytest.fixture(autouse=True)
@@ -33,12 +34,22 @@ def shown(command: str) -> str:
     return " ".join(asyncio.run(go()).split())
 
 
-@pytest.mark.parametrize(
-    "entry",
-    ["clock [set]", "sat [<name> [channel]|off]", "aprs [on|off]", "dw [aprs]", "freq <MHz>"],
-)
-def test_help_shows_every_option(entry):
-    assert entry in shown("help")
+def test_help_shows_every_command_and_option():
+    text = shown("help")
+    assert [entry for entry in COMMAND_HELP.values() if entry not in text] == []
+
+
+def test_every_command_has_a_hint():
+    commands = set(RigtopApp(rig=None, sinks=[])._commands())
+    assert commands == COMMAND_HELP.keys() | COMMAND_ALIASES.keys()
+    assert commands == CommandSuggester._COMMANDS.keys()
+
+
+def test_every_command_is_in_the_readme():
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    table = readme.split("## TUI commands")[1].split("\n### ")[0]
+    commands = COMMAND_HELP.keys() | COMMAND_ALIASES.keys()
+    assert sorted(c for c in commands if f"`:{c}`" not in table) == []
 
 
 def test_clock_usage_shows_its_option():

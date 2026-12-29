@@ -23,6 +23,7 @@ rigtop/
   zones.py         # CQ/IARU zone + country lookup from lat/lon (reverse_geocoder)
   sources/
     rigctld.py     # TCP connection to rigctld
+    icom_civ.py    # CI-V frames for send_raw; FIL1-3 and filter width (IC-7300, IC-705)
     icom_gps.py    # decode the IC-705's GPS position (CI-V 23 00)
     gps2ip.py      # iOS GPS fallback over TCP
     direwolf.py    # Direwolf KISS TCP client
